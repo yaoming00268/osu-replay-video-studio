@@ -1,0 +1,462 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using OsuReplayRenderer.Models;
+
+namespace OsuReplayRenderer.Engine;
+
+public sealed class FfmpegPipeline : IDisposable
+{
+    private readonly RenderConfig config;
+    private readonly string tempVideoPath;
+    private readonly string tempAudioPath;
+    private readonly string speedMode;
+    private readonly string turboBackend;
+    private readonly StringBuilder stderrLog = new();
+    private Process? videoProcess;
+    private Stream? videoStdin;
+    private bool finishedVideo;
+
+    // Async frame pipe for Turbo mode so OpenGL capture & FFmpeg pipe writes overlap
+    private BlockingCollection<(byte[] Buffer, int Count)>? frameQueue;
+    private ConcurrentBag<byte[]>? bufferPool;
+    private Task? writerTask;
+    private volatile Exception? writerException;
+
+    public string TempAudioPath => tempAudioPath;
+
+    public FfmpegPipeline(RenderConfig config)
+    {
+        this.config = config;
+        speedMode = (config.RenderSpeedMode ?? "balanced").Trim().ToLowerInvariant();
+        if (speedMode is not ("turbo" or "balanced" or "low"))
+            speedMode = "balanced";
+        turboBackend = (config.TurboBackend ?? "gpu").Trim().ToLowerInvariant();
+        if (turboBackend is not ("gpu" or "cpu_multi"))
+            turboBackend = "gpu";
+
+        string? outDir = Path.GetDirectoryName(config.OutputPath);
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+
+        string tempDir = Path.Combine(
+            Path.GetTempPath(),
+            "OsuReplayRenderer",
+            $"mux_p{Environment.ProcessId}_{Guid.NewGuid().ToString("N")[..8]}");
+        Directory.CreateDirectory(tempDir);
+
+        string ext = Path.GetExtension(config.OutputPath).ToLowerInvariant();
+        string tempVidExt = ext switch
+        {
+            ".webm" => ".webm",
+            ".mp4" => ".mp4",
+            _ => ".mkv"
+        };
+        tempVideoPath = Path.Combine(tempDir, "video_only" + tempVidExt);
+        tempAudioPath = Path.Combine(tempDir, "audio_mix.wav");
+    }
+
+    private static bool ProbeEncoderAvailable(string ffmpegPath, string encoder)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                Arguments = $"-hide_banner -loglevel error -f lavfi -i color=c=black:s=256x256:d=0.1 -frames:v 2 -c:v {encoder} -f null -",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null)
+                return false;
+            if (!p.WaitForExit(4000))
+            {
+                try { p.Kill(true); } catch { }
+                return false;
+            }
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsHardwareEncoder(string codec) =>
+        codec.EndsWith("_nvenc", StringComparison.OrdinalIgnoreCase) ||
+        codec.EndsWith("_qsv", StringComparison.OrdinalIgnoreCase) ||
+        codec.EndsWith("_amf", StringComparison.OrdinalIgnoreCase);
+
+    private string ResolveCodecForSpeedMode(string ext, string requestedCodec, out string note)
+    {
+        note = string.Empty;
+        string codec = string.IsNullOrWhiteSpace(requestedCodec) ? "libx264" : requestedCodec.Trim();
+
+        if (ext == ".webm" && !IsWebmCompatibleCodec(codec))
+        {
+            IpcReporter.Status("encoder", $"WebM container does not support '{codec}'; automatically switching video codec to libvpx-vp9.");
+            return "libvpx-vp9";
+        }
+
+        if (speedMode == "turbo" && turboBackend == "gpu" && ext != ".webm")
+        {
+            if (IsHardwareEncoder(codec))
+            {
+                if (ProbeEncoderAvailable(config.FfmpegPath, codec))
+                    return codec;
+                note = $"硬件编码器 {codec} 不可用，已自动回退到 CPU 多核 libx264";
+                return "libx264";
+            }
+
+            string[] candidates = codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)
+                ? new[] { "hevc_nvenc", "hevc_qsv", "hevc_amf" }
+                : new[] { "h264_nvenc", "h264_qsv", "h264_amf" };
+
+            foreach (string cand in candidates)
+            {
+                if (ProbeEncoderAvailable(config.FfmpegPath, cand))
+                {
+                    if (!cand.Equals(codec, StringComparison.OrdinalIgnoreCase))
+                        note = $"急速 GPU 模式自动启用 {cand}";
+                    return cand;
+                }
+            }
+
+            note = "未检测到可用 GPU 编码器，已自动回退到 CPU 多核 libx264";
+            return codec.Equals("libx265", StringComparison.OrdinalIgnoreCase) ? "libx265" : "libx264";
+        }
+
+        return codec;
+    }
+
+    public void StartVideoPass()
+    {
+        string ext = Path.GetExtension(config.OutputPath).ToLowerInvariant();
+        string codec = ResolveCodecForSpeedMode(ext, config.VideoCodec, out string codecNote);
+        if (!string.IsNullOrEmpty(codecNote))
+            IpcReporter.Status("encoder", codecNote);
+
+        string preset = string.IsNullOrWhiteSpace(config.EncoderPreset) ? "medium" : config.EncoderPreset.Trim();
+        int crf = Math.Clamp(config.Crf, 0, 51);
+        int lowThreads = Math.Clamp(Environment.ProcessorCount / 4, 1, 2);
+
+        int explicitThreads = Math.Max(0, config.EncoderThreads);
+        string threadArgs = speedMode switch
+        {
+            "turbo" when explicitThreads > 0 => $"-threads {explicitThreads} -filter_threads {Math.Min(explicitThreads, 4)}",
+            "turbo" => "-threads 0 -filter_threads 0",
+            "low" => $"-threads {lowThreads} -filter_threads 1",
+            _ => string.Empty
+        };
+
+        if (speedMode == "turbo" &&
+            (codec.Equals("libx264", StringComparison.OrdinalIgnoreCase) ||
+             codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)) &&
+            preset.ToLowerInvariant() is "medium" or "slow" or "slower" or "veryslow")
+        {
+            preset = "fast";
+        }
+
+        string qualityArgs = codec.ToLowerInvariant() switch
+        {
+            "h264_nvenc" or "hevc_nvenc" when speedMode == "turbo" => $"-preset p4 -tune hq -rc vbr -cq {crf} -b:v 0",
+            "h264_nvenc" or "hevc_nvenc" => $"-preset p5 -cq {crf} -b:v 0",
+            "h264_qsv" or "hevc_qsv" => $"-preset {(speedMode == "turbo" ? "veryfast" : preset)} -global_quality {crf}",
+            "h264_amf" or "hevc_amf" => $"-quality {(speedMode == "turbo" ? "speed" : "balanced")} -qp_i {crf} -qp_p {crf}",
+            "libvpx-vp9" when speedMode == "turbo" => $"-crf {crf} -b:v 0 -deadline good -row-mt 1 -cpu-used 5",
+            "libvpx-vp9" when speedMode == "low" => $"-crf {crf} -b:v 0 -deadline good -row-mt 0 -cpu-used 2",
+            "libvpx-vp9" => $"-crf {crf} -b:v 0 -deadline good -cpu-used 4",
+            "libx264" when speedMode == "low" => $"-preset {preset} -crf {crf} -x264-params threads={lowThreads}:lookahead_threads=1",
+            _ => $"-preset {preset} -crf {crf}"
+        };
+
+        string args =
+            $"-y -hide_banner -loglevel warning " +
+            $"{threadArgs} " +
+            $"-f rawvideo -pix_fmt rgba -s {config.Width}x{config.Height} -r {config.Fps} -i pipe:0 " +
+            $"-an -c:v {codec} {qualityArgs} -pix_fmt yuv420p \"{tempVideoPath}\"";
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = config.FfmpegPath,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true
+        };
+
+        videoProcess = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg video encoding process.");
+        if (speedMode == "low")
+        {
+            try { videoProcess.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        }
+
+        videoProcess.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data != null)
+            {
+                lock (stderrLog) stderrLog.AppendLine(e.Data);
+            }
+        };
+        videoProcess.BeginErrorReadLine();
+        videoStdin = videoProcess.StandardInput.BaseStream;
+
+        if (speedMode == "turbo")
+        {
+            frameQueue = new BlockingCollection<(byte[] Buffer, int Count)>(boundedCapacity: 4);
+            bufferPool = new ConcurrentBag<byte[]>();
+            var stdinRef = videoStdin;
+            var queueRef = frameQueue;
+            var poolRef = bufferPool;
+            writerTask = Task.Run(() =>
+            {
+                try
+                {
+                    foreach (var item in queueRef.GetConsumingEnumerable())
+                    {
+                        stdinRef.Write(item.Buffer, 0, item.Count);
+                        poolRef.Add(item.Buffer);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    writerException = ex;
+                }
+            });
+        }
+
+        string threadInfo = speedMode switch
+        {
+            "turbo" => turboBackend == "gpu"
+                ? "GPU硬件加速+异步管道"
+                : (explicitThreads > 0
+                    ? $"CPU多线程(限{explicitThreads}线程)+异步管道"
+                    : "CPU全核多线程+异步管道"),
+            "low" => $"低占用(BelowNormal, 限{lowThreads}线程, 帧间隔{Math.Clamp(config.LowModeFrameDelayMs, 0, 100)}ms)",
+            _ => "均衡默认"
+        };
+        IpcReporter.Status("encoder", $"Speed mode: {speedMode} | encoder={codec} | {threadInfo}");
+    }
+
+    public void WriteFrameRgba(byte[] rgbaBytes, int count)
+    {
+        if (videoStdin == null)
+            throw new InvalidOperationException("FFmpeg video pass was not started.");
+
+        if (writerException != null)
+            ThrowWithFfmpegStderr(writerException);
+
+        if (frameQueue != null && bufferPool != null)
+        {
+            if (!bufferPool.TryTake(out var buf) || buf.Length < count)
+                buf = new byte[count];
+            Buffer.BlockCopy(rgbaBytes, 0, buf, 0, count);
+            try
+            {
+                frameQueue.Add((buf, count));
+            }
+            catch (Exception ex)
+            {
+                ThrowWithFfmpegStderr(writerException ?? ex);
+            }
+            if (writerException != null)
+                ThrowWithFfmpegStderr(writerException);
+            return;
+        }
+
+        try
+        {
+            videoStdin.Write(rgbaBytes, 0, count);
+        }
+        catch (IOException ex)
+        {
+            ThrowWithFfmpegStderr(ex);
+        }
+    }
+
+    private void ThrowWithFfmpegStderr(Exception ex)
+    {
+        try { videoProcess?.WaitForExit(1000); } catch { }
+        string errDetails;
+        lock (stderrLog) errDetails = stderrLog.ToString().Trim();
+        if (!string.IsNullOrEmpty(errDetails))
+            throw new InvalidOperationException($"FFmpeg video encoder terminated unexpectedly:\n{errDetails}", ex);
+        throw new InvalidOperationException($"FFmpeg video encoder write failed: {ex.Message}", ex);
+    }
+
+    private static bool IsWebmCompatibleCodec(string codec) =>
+        codec.Equals("libvpx", StringComparison.OrdinalIgnoreCase) ||
+        codec.Equals("libvpx-vp9", StringComparison.OrdinalIgnoreCase) ||
+        codec.Equals("libaom-av1", StringComparison.OrdinalIgnoreCase) ||
+        codec.Equals("libsvtav1", StringComparison.OrdinalIgnoreCase);
+
+    public void FinishVideoAndMux(OfflineAudioEngine audioEngine, int totalFrames)
+    {
+        if (finishedVideo)
+            return;
+        finishedVideo = true;
+
+        if (frameQueue != null)
+        {
+            try { frameQueue.CompleteAdding(); } catch { }
+            try { writerTask?.Wait(); } catch { }
+            if (writerException != null)
+                ThrowWithFfmpegStderr(writerException);
+        }
+
+        try
+        {
+            videoStdin?.Flush();
+            videoStdin?.Close();
+        }
+        catch { }
+
+        if (videoProcess != null)
+        {
+            videoProcess.WaitForExit();
+            if (videoProcess.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"FFmpeg video pass exited with code {videoProcess.ExitCode}:\n{stderrLog}");
+            }
+        }
+
+        string ext = Path.GetExtension(config.OutputPath).ToLowerInvariant();
+        string audioQuality = (config.AudioBitrate ?? "320k").Trim().ToLowerInvariant();
+        string extraArgs = ext == ".mp4" || ext == ".mov" ? "-movflags +faststart" : string.Empty;
+        string tempDir = Path.GetDirectoryName(tempAudioPath) ?? Path.GetTempPath();
+
+        string audioInputArgs;
+        string audioCodecArgs;
+        string audioSummary;
+        string streamCopyReason = string.Empty;
+
+        if (audioQuality == "original" &&
+            audioEngine.TryPrepareOriginalAudioStreamCopy(tempDir, ext, out string? rawAudioPath, out double startOffsetSec, out streamCopyReason) &&
+            !string.IsNullOrEmpty(rawAudioPath))
+        {
+            string offsetStr = startOffsetSec.ToString("F6", CultureInfo.InvariantCulture);
+            audioInputArgs = $"-itsoffset {offsetStr} -i \"{rawAudioPath}\"";
+            audioCodecArgs = "-c:a copy";
+            audioSummary = streamCopyReason;
+        }
+        else
+        {
+            if (audioQuality == "original")
+                IpcReporter.Status("audio", streamCopyReason);
+
+            IpcReporter.Status("audio_mix", "Mixing deterministic 24-bit beatmap music & keysounds...");
+            double durationSec = totalFrames / (double)Math.Max(1, config.Fps);
+            audioEngine.MixToWav(tempAudioPath, durationSec);
+
+            audioInputArgs = $"-i \"{tempAudioPath}\"";
+            if (ext == ".webm")
+            {
+                string opusRate = audioQuality is "192k" or "256k" ? audioQuality : "256k";
+                if (audioQuality is "original" or "flac" or "pcm" or "512k" or "320k")
+                    IpcReporter.Status("audio", $"WebM 容器最高支持 libopus 256k，已自动调整为 Opus {opusRate}");
+                audioCodecArgs = $"-c:a libopus -b:a {opusRate}";
+                audioSummary = $"Opus {opusRate}";
+            }
+            else if (audioQuality is "original" or "flac")
+            {
+                audioCodecArgs = "-c:a flac -compression_level 5";
+                audioSummary = "24-bit 无损 FLAC";
+            }
+            else if (audioQuality == "pcm")
+            {
+                if (ext == ".mkv")
+                {
+                    audioCodecArgs = "-c:a pcm_s24le";
+                    audioSummary = "24-bit 无损 PCM";
+                }
+                else
+                {
+                    audioCodecArgs = "-c:a alac";
+                    audioSummary = "24-bit 无损 ALAC";
+                }
+            }
+            else
+            {
+                string aacRate = string.IsNullOrWhiteSpace(audioQuality) ? "320k" : audioQuality;
+                audioCodecArgs = $"-c:a aac -b:a {aacRate}";
+                audioSummary = $"AAC {aacRate}";
+            }
+        }
+
+        IpcReporter.Status("muxing", $"Muxing video and audio ({audioSummary}) into final output...");
+
+        string muxArgs =
+            $"-y -hide_banner -loglevel warning " +
+            $"-i \"{tempVideoPath}\" {audioInputArgs} " +
+            $"-map 0:v:0 -map 1:a:0 -c:v copy {audioCodecArgs} -shortest {extraArgs} \"{config.OutputPath}\"";
+
+        var muxErr = new StringBuilder();
+        var psi = new ProcessStartInfo
+        {
+            FileName = config.FfmpegPath,
+            Arguments = muxArgs,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true
+        };
+
+        using var muxProc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg mux process.");
+        if (speedMode == "low")
+        {
+            try { muxProc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        }
+        muxProc.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data != null)
+            {
+                lock (muxErr) muxErr.AppendLine(e.Data);
+            }
+        };
+        muxProc.BeginErrorReadLine();
+        muxProc.WaitForExit();
+
+        if (muxProc.ExitCode != 0)
+            throw new InvalidOperationException($"FFmpeg mux failed with code {muxProc.ExitCode}:\n{muxErr}");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (frameQueue != null)
+            {
+                try { frameQueue.CompleteAdding(); } catch { }
+                while (frameQueue.TryTake(out _)) { }
+                try { writerTask?.Wait(1000); } catch { }
+                frameQueue.Dispose();
+            }
+        }
+        catch { }
+
+        try
+        {
+            if (!finishedVideo)
+            {
+                try { videoStdin?.Close(); } catch { }
+                try { if (videoProcess != null && !videoProcess.HasExited) videoProcess.Kill(true); } catch { }
+            }
+            videoProcess?.Dispose();
+        }
+        catch { }
+
+        try
+        {
+            string? tempDir = Path.GetDirectoryName(tempVideoPath);
+            if (!string.IsNullOrEmpty(tempDir) && Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+        catch { }
+    }
+}

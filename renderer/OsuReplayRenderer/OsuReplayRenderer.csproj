@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OsuLazerDir Condition="'$(OsuLazerDir)' == ''">$(LOCALAPPDATA)\osulazer\current</OsuLazerDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="$(OsuLazerDir)\osu.Framework.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.Resources.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.Rulesets.Osu.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.Rulesets.Taiko.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.Rulesets.Catch.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osu.Game.Rulesets.Mania.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\Realm.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\ppy.ManagedBass.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\ppy.ManagedBass.Fx.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\ppy.ManagedBass.Mix.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\SixLabors.ImageSharp.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\ppy.Veldrid.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\osuTK.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\Newtonsoft.Json.dll"><Private>false</Private></Reference>
+    <Reference Include="$(OsuLazerDir)\SharpCompress.dll"><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

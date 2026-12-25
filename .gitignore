@@ -1,0 +1,37 @@
+# Rust build artifacts
+gui/target/
+**/target/
+
+# .NET build artifacts
+renderer/**/bin/
+renderer/**/obj/
+**/bin/
+**/obj/
+
+# Outputs & distribution packages
+output/
+dist/
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.bz2
+*.tmp
+*.tmp.jpg
+
+# User osu! files & local caches
+*.osr
+*.osk
+*.osz
+*.osu
+online.db
+settings.json
+avatar_cache/
+
+# IDE & OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
