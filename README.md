@@ -1,36 +1,68 @@
-# osu!lazer Replay Video Studio
+# osu! Replay Video Studio
 
 **English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-A Windows desktop tool that renders **osu! replays (`.osr`) directly into high-quality videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **Rust vector-drawn GUI (`eframe`/`egui`)**.
+[![Release](https://img.shields.io/github/v/release/yaoming00268/osu-replay-video-studio?style=flat-square&color=ff66ab)](https://github.com/yaoming00268/osu-replay-video-studio/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4cd6ff?style=flat-square)](https://github.com/yaoming00268/osu-replay-video-studio)
+[![License](https://img.shields.io/github/license/yaoming00268/osu-replay-video-studio?style=flat-square)](LICENSE)
 
-## Features
+A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
 
-- **Direct osu!lazer Engine** — Reuses your local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` directly. Output matches in-game playback pixel-for-pixel (including legacy orb/bar skins, hit lighting, and skinned Results V2).
-- **All 4 Game Modes** — Full support for `osu!`, `osu!taiko`, `osu!catch`, and `osu!mania` (including beatmap converts).
-- **Deterministic Zero-Jitter Clock** — Replaces osu!lazer's internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter), eliminating stuttering regardless of background video decoding, render speed, or frame sleeps.
-- **Background Silent Rendering** — Renders silently off-screen with zero popup windows and muted live speakers.
-- **Dual Library Support** — Reads beatmaps, skins, and local scores from **osu!lazer** (`client.realm` read-only snapshot + `files/`) and **osu!stable** (`osu!.db` + `scores.db` + `Songs/` + `Skins/`), plus drag-and-drop `.osr` / `.osk` / `.osu` / `.osz` / folders.
-- **Local Leaderboard & Player Avatars** — Loads local scores from `client.realm` and `scores.db` into the in-game left-side leaderboard and automatically fetches & disk-caches real player avatars (`https://a.ppy.sh/{id}`).
-- **Background Video & Storyboard Control** — Adjustable background dim (`0%–100%`) and blur for both static images and background videos, break lightening, and storyboard/video toggle.
-- **osu!mania Customization** — Adjustable scroll speed (`1.0–40.0`) and scroll direction (`Down` / `Up`).
-- **24-bit Lossless Audio & Keysound Mixing** — Offline deterministic `ManagedBass` + `BassFx` mixdown supporting DT/HT/NC speed mods, independent master/music/keysound volumes, audio offset, and **Original Stream Copy / 24-bit Lossless FLAC / PCM / ALAC / 512k–192k AAC** (auto-clamped to Opus 256k for WebM).
-- **Adaptive Speed Modes & Concurrent Batch Queue** — Choose **Turbo** (GPU `NVENC`/`QSV`/`AMF` or CPU multi-core + async pipe + hardware-adaptive multi-replay concurrency for any PC), **Balanced**, or **Low** (`BelowNormal`, limited threads, minimal resource usage). Drag in multiple `.osr` files to queue and export with shared settings.
-- **Settings Persistence** — Automatically remembers all your settings and queue items across restarts (`%APPDATA%\OsuReplayStudio\settings.json`).
+## Key Features (v2.0.0)
+
+### 1. Direct osu!lazer Engine & Dual Client Support
+- **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
+- **All 4 Game Modes + Classic Scoring**: Full support for `osu!`, `osu!taiko`, `osu!catch`, and `osu!mania` (including converts) with optional `osu!stable` Classic scoring display.
+- **Deterministic Zero-Jitter Clock**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter), eliminating stuttering regardless of video decoding or encoding speed.
+- **Silent Off-Screen Rendering**: Renders completely in the background with zero popup windows and muted live speakers.
+- **24-bit Lossless Audio & Keysound Mixing**: Offline deterministic `ManagedBass` + `BassFx` mixdown supporting DT/HT/NC speed mods, independent master/music/keysound volumes, audio offset, and **Original Stream Copy / 24-bit FLAC / PCM / ALAC / AAC 320k–192k** (auto-clamped to Opus 256k for WebM).
+
+### 2. osu!lazer-Style 3-Level Beatmap Library with Cover Art
+- **Separated `osu!lazer` & `osu!stable` Libraries**: Reads both `osu!lazer` (`client.realm` read-only snapshot + `files/`) and `osu!stable` (`osu!.db`, `scores.db`, `collection.db`, `Data/r/*.osr`, `Songs/`, `Skins/`) without locking your running game.
+- **Async Cover Art Thumbnails**: Background worker thread decodes both extensionless `osu!lazer` hashed covers and `osu!stable` `.osu` `[Events]` backgrounds (JPG/PNG/WebP/BMP) with an LRU GPU texture cache for smooth scrolling across tens of thousands of beatmaps.
+- **3-Level Hierarchy**: Clean osu!lazer-style navigation across **BeatmapSet List (with cover art & star spectrum strip) → Difficulty List (with hero banner & stat cards) → Local Scores List** (plus an All Scores view).
+- **Official osu! Search & Filter Syntax**: Supports `star>`, `ar>=`, `cs`, `od`, `hp`, `bpm`, `keys`, `length`, `status=`, `rank=`, `mod=`, `acc>=`, `pp`, `combo`, `miss`, `player=`, exclusions (`-7k`), quoted phrases, collections, sorting, single-click export, and multi-select batch queueing.
+- **Local Leaderboard & Player Avatars**: Displays local scores on the in-game left-side leaderboard and automatically fetches & caches real player avatars (`https://a.ppy.sh/{id}`).
+
+### 3. Arbitrary Video Aspect Ratios
+- **Any Even Resolution (`360×360` to `3840×3840`)**: Not limited to `16:9` — easily render `9:16` vertical (Shorts/TikTok/Bilibili), `4:3`, `1:1` square, `21:9` ultrawide, `16:10`, `3:2`, or custom `W×H`.
+- **Short-Edge Quality Tiers & Swap Controls**: Pick `480p` / `720p` / `1080p` / `1440p` / `4K` calculated along the short edge, toggle aspect lock, or swap `W↔H` in one click.
+- **Windows Clamp Protection**: Built-in Win32 `SWP_NOSENDCHANGING` guard + exact-aspect fallback ensures vertical/tall outputs never stretch on smaller monitors.
+
+### 4. Up to 8-Slot Multi-Screen Comparison
+- **2–8 Completely Independent Slots**: Every slot has its own replay, client source, skin (`.osk` / folder / installed), corner label, Classic scoring toggle, background dim/blur, storyboard/video toggle, mania scroll speed & direction, HUD/results settings, audio volumes/offset, and independent Tosu overlay toggle/theme override.
+- **10 Flexible Layouts**: `auto_grid`, `horizontal_strip` (`1×N`), `vertical_strip` (`N×1`), `grid_2x2`, `grid_3x2`, `grid_4x2`, `grid_2x4`, `featured_left`, `featured_top`, and `pip_bottom_right`.
+- **Frame-Accurate Sync & Adaptive Parallelism**: Aligns all slots to gameplay start via FFmpeg `-/filter_complex` scripts, scales concurrency automatically to available RAM/CPU, and offers per-slot, mixed, or stereo-split audio routing.
+
+### 5. Draggable, Aspect-Adaptive, Community-Grade Tosu Overlays
+- **7 Community-Inspired Themes**: `Argon Lazer` (default), `Acrylic Pill`, `Tosu Minimal`, `Stream Dock`, `Sakura Glass`, `Neon Cyber`, and `Clean Light`.
+- **5 Real-Time Telemetry Widgets**:
+  - **Dan & Difficulty Badge** (auto-detected Dan tier, star rating, mods, BPM, 4D stats, peak NPS)
+  - **UR & Hit Error Bar** (live UR/cvUR, mean offset, color-coded pill timing windows & alpha-faded ticks)
+  - **Live PP & Hit Counter** (timed `DifficultyCalculator` live PP, FC PP, color-coded MAX/300/200/100/50/Miss buckets)
+  - **Strain / Density Graph** (bright played bars vs dimmed unplayed bars with playhead)
+  - **KPS Monitor** (tabular live KPS, peak KPS, total hits, live activity bar)
+- **Interactive Drag-and-Drop Canvas**: Drag widgets directly on a ratio-matched preview canvas (with magnetic snap guides; hold `Shift` for free placement), apply one-click layout presets (`Balanced`, `9:16 Vertical`, `Mania Symmetric`, `Bottom Dock`), and tune **overall opacity, card background opacity (down to 0% transparent), border opacity, corner radius, global scale, and per-widget opacity**. Normalized viewport coordinates keep layouts intact across any aspect ratio.
+
+### 6. Modern Glassmorphic Rust Vector GUI
+- **6-Page Navigation**: `Library`, `Studio`, `Compare`, `Plugins`, `Queue`, and `Settings`.
+- **4 Frosted Glass Themes**: `Obsidian Glass`, `Sakura Frosted`, `Arctic Aurora`, and `Light Frosted` (WCAG AA badges), plus custom accent color, glass opacity, corner radius, UI scale, and responsive sidebar auto-collapse on narrow windows.
+- **Adaptive Speed Modes & Persistence**: Choose **Turbo** (GPU `NVENC`/`QSV`/`AMF` or CPU multi-core + hardware-adaptive concurrent batching), **Balanced**, or **Low** (`BelowNormal`, minimal footprint). All settings persist automatically to `%APPDATA%\OsuReplayStudio\settings.json`.
 
 ## Requirements
 
 - **OS**: Windows 10/11 (x64)
 - **osu!lazer**: Installed locally (default `%LOCALAPPDATA%\osulazer\current`)
 - **.NET 10 Runtime** (or .NET 10 SDK)
-- **FFmpeg** (`ffmpeg` and `ffprobe` available in `PATH`)
+- **FFmpeg** (`ffmpeg` and `ffprobe` in `PATH`)
+- *(Optional)* **osu!stable** installation for dual-library browsing & Classic replays
 
-## Quick Start (Release Package)
+## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v1.0.0-win-x64.zip` from [Releases](../../releases).
+1. Download `OsuReplayStudio-v2.0.0-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
-4. Drag & drop `.osr` replay(s) and an optional `.osk` skin into the window, adjust parameters, and click **Export**!
+4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.
 
 ## Building from Source
 
@@ -43,7 +75,11 @@ dotnet build renderer\OsuReplayRenderer\OsuReplayRenderer.csproj -c Release
 # 2. Build the Rust vector GUI (Release)
 cargo build --release --manifest-path gui\Cargo.toml
 
-# 3. Launch (or run launch.ps1)
+# 3. Run unit & integration checks
+cargo test --manifest-path gui\Cargo.toml
+powershell -ExecutionPolicy Bypass -File tests\run_verification.ps1
+
+# 4. Launch
 powershell -ExecutionPolicy Bypass -File launch.ps1
 ```
 

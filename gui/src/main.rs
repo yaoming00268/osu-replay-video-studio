@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod cover_cache;
 mod ipc;
 mod models;
+mod search;
 mod system_monitor;
 mod ui;
 
@@ -44,15 +46,15 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("osu!lazer Replay Video Studio")
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([1000.0, 680.0])
+            .with_title("osu! Replay Video Studio")
+            .with_inner_size([1360.0, 880.0])
+            .with_min_inner_size([820.0, 560.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
 
     eframe::run_native(
-        "osu!lazer Replay Video Studio",
+        "osu! Replay Video Studio",
         native_options,
         Box::new(|cc| {
             cc.egui_ctx.options_mut(|o| {

@@ -13,7 +13,10 @@ use std::thread;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use crate::models::{DetectedPaths, RenderConfig, RendererEvent, ReplaySummary, SkinSummary};
+use crate::models::{
+    CompareRenderConfig, DetectedPaths, LibrarySnapshot, RenderConfig, RendererEvent,
+    ReplaySummary, SkinSummary,
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -343,6 +346,154 @@ pub fn spawn_render_job(exe: &Path, config: &RenderConfig) -> Result<RenderJobHa
                         format!("渲染进程异常退出 (exit code: {:?})", st.code())
                     } else {
                         format!("渲染进程异常退出 (exit code: {:?}): {diag}", st.code())
+                    };
+                    let _ = tx.send(RendererEvent::Error { message: msg });
+                }
+            }
+        }
+    });
+
+    Ok(RenderJobHandle {
+        rx,
+        child: child_arc,
+        cancelled,
+        temp_config_path: cfg_path,
+    })
+}
+
+pub fn run_load_library(
+    exe: &Path,
+    source: &str,
+    lazer_data: Option<&str>,
+    stable_dir: Option<&str>,
+) -> Result<LibrarySnapshot, String> {
+    let temp_dir = std::env::temp_dir().join("OsuReplayStudio");
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Failed creating temp dir: {e}"))?;
+    let seq = RENDER_CFG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out_path = temp_dir.join(format!("lib_{}_{}_{}.json", source, std::process::id(), seq));
+
+    let mut cmd = new_hidden_command(exe);
+    cmd.arg("load-library")
+        .arg("--source")
+        .arg(source)
+        .arg("--out")
+        .arg(&out_path);
+    if let Some(ld) = lazer_data {
+        if !ld.trim().is_empty() {
+            cmd.arg("--lazer-data").arg(ld);
+        }
+    }
+    if let Some(sd) = stable_dir {
+        if !sd.trim().is_empty() {
+            cmd.arg("--stable-dir").arg(sd);
+        }
+    }
+
+    let out = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to load {source} library: {e}"))?;
+
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&out_path);
+        return Err(format!(
+            "load-library({source}) failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    let bytes = std::fs::read(&out_path).map_err(|e| format!("Failed reading library JSON: {e}"))?;
+    let _ = std::fs::remove_file(&out_path);
+    serde_json::from_slice::<LibrarySnapshot>(&bytes)
+        .map_err(|e| format!("Failed decoding library snapshot JSON: {e}"))
+}
+
+pub fn spawn_compare_render_job(
+    exe: &Path,
+    config: &CompareRenderConfig,
+) -> Result<RenderJobHandle, String> {
+    let temp_dir = std::env::temp_dir().join("OsuReplayStudio");
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Failed creating temp dir: {e}"))?;
+    let seq = RENDER_CFG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let cfg_path = temp_dir.join(format!("compare_cfg_{}_{}.json", std::process::id(), seq));
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("Serialize compare config failed: {e}"))?;
+    std::fs::write(&cfg_path, json).map_err(|e| format!("Write compare config failed: {e}"))?;
+
+    let mut cmd = new_hidden_command(exe);
+    cmd.arg("render-compare")
+        .arg("--config")
+        .arg(&cfg_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn compare renderer: {e}"))?;
+
+    let stdout = child.stdout.take().ok_or("Missing child stdout")?;
+    let stderr = child.stderr.take().ok_or("Missing child stderr")?;
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+
+    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stderr_tail_writer = Arc::clone(&stderr_tail);
+    let stderr_join = thread::spawn(move || {
+        let reader = BufReader::new(stderr);
+        for line in reader.lines().map_while(Result::ok) {
+            if !line.trim().is_empty() {
+                if let Ok(mut buf) = stderr_tail_writer.lock() {
+                    buf.push(line);
+                    if buf.len() > 20 {
+                        buf.remove(0);
+                    }
+                }
+            }
+        }
+    });
+
+    let child_wait = Arc::clone(&child_arc);
+    let cancel_flag = Arc::clone(&cancelled);
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        let mut saw_terminal = false;
+        for line in reader.lines().map_while(Result::ok) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let ev = parse_ipc_line(&line);
+            if matches!(ev, RendererEvent::Completed { .. } | RendererEvent::Error { .. }) {
+                saw_terminal = true;
+            }
+            if tx.send(ev).is_err() {
+                break;
+            }
+        }
+
+        let status = child_wait
+            .lock()
+            .ok()
+            .and_then(|mut g| g.as_mut().and_then(|c| c.wait().ok()));
+        let _ = stderr_join.join();
+
+        if !saw_terminal {
+            if cancel_flag.load(Ordering::SeqCst) {
+                let _ = tx.send(RendererEvent::Error {
+                    message: "同屏对比渲染已取消 (Cancelled by user)".to_string(),
+                });
+            } else if let Some(st) = status {
+                if !st.success() {
+                    let diag = stderr_tail
+                        .lock()
+                        .ok()
+                        .map(|b| b.join(" | "))
+                        .unwrap_or_default();
+                    let msg = if diag.is_empty() {
+                        format!("对比渲染异常退出 (exit code: {:?})", st.code())
+                    } else {
+                        format!("对比渲染异常退出 (exit code: {:?}): {diag}", st.code())
                     };
                     let _ = tx.send(RendererEvent::Error { message: msg });
                 }

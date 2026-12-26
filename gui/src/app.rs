@@ -1,87 +1,137 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
+use crate::cover_cache::CoverArtCache;
 use crate::ipc::{
-    find_renderer_exe, run_detect_paths, run_inspect_replay, run_list_skins, spawn_render_job,
-    RenderJobHandle,
+    find_renderer_exe, run_detect_paths, run_inspect_replay, run_list_skins, run_load_library,
+    spawn_compare_render_job, spawn_render_job, RenderJobHandle,
 };
 use crate::models::{
-    format_duration_ms, resolve_unique_output_path, sanitize_filename, DetectedPaths,
-    PersistedSettings, QueueItem, QueueItemStatus, RenderConfig, RendererEvent, ReplaySummary,
-    SkinSummary,
+    resolve_unique_output_path, sanitize_filename, CompareRenderConfig, CompareSessionSettings,
+    DetectedPaths, LibraryScoreItem, LibrarySnapshot, NavPage, PersistedSettings, QueueItem,
+    QueueItemStatus, RenderConfig, RendererEvent, ReplaySummary, SidebarMode, SkinSummary,
+    UiSettings,
+};
+use crate::search::{
+    filter_and_sort_beatmaps, filter_scores, group_filtered_beatmaps, BeatmapSetGroup,
+    LibraryFilterState,
 };
 use crate::system_monitor::{
     can_spawn_another_worker, compute_recommended_concurrency, SystemMonitorHandle,
     SystemResources,
 };
-use crate::ui::{theme, widgets};
+use crate::ui::{pages, theme, widgets};
 
-struct ActiveRenderWorker {
-    slot_id: usize,
-    queue_index: Option<usize>,
-    display_name: String,
-    job: RenderJobHandle,
-    phase: String,
-    frame: u32,
-    est_total_frames: u32,
-    render_fps: f64,
-    eta_seconds: f64,
-    preview_path: PathBuf,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySourceTab {
+    Lazer,
+    Stable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryViewMode {
+    Beatmaps,
+    AllScores,
+}
+
+pub(crate) struct ActiveRenderWorker {
+    pub slot_id: usize,
+    pub queue_index: Option<usize>,
+    pub display_name: String,
+    pub job: RenderJobHandle,
+    pub phase: String,
+    pub frame: u32,
+    pub est_total_frames: u32,
+    pub render_fps: f64,
+    pub eta_seconds: f64,
+    #[allow(dead_code)]
+    pub preview_path: PathBuf,
 }
 
 pub struct OsuReplayStudioApp {
-    renderer_exe: Option<PathBuf>,
-    detected_paths: DetectedPaths,
-    config: RenderConfig,
+    pub(crate) active_page: NavPage,
+    pub(crate) renderer_exe: Option<PathBuf>,
+    pub(crate) detected_paths: DetectedPaths,
+    pub(crate) config: RenderConfig,
+    pub(crate) ui_settings: UiSettings,
+    pub(crate) compare_settings: CompareSessionSettings,
 
-    replay_summary: Option<ReplaySummary>,
-    available_skins: Vec<SkinSummary>,
-    skin_filter: String,
-    custom_output_dir: String,
-    custom_output_filename: String,
-    output_ext: String,
+    // Separated Lazer & Stable local libraries
+    pub(crate) library_source: LibrarySourceTab,
+    pub(crate) library_view_mode: LibraryViewMode,
+    pub(crate) lazer_library: LibrarySnapshot,
+    pub(crate) stable_library: LibrarySnapshot,
+    pub(crate) lazer_filter: LibraryFilterState,
+    pub(crate) stable_filter: LibraryFilterState,
+    pub(crate) lazer_library_loading: bool,
+    pub(crate) stable_library_loading: bool,
+    pub(crate) lazer_library_error: Option<String>,
+    pub(crate) stable_library_error: Option<String>,
+    lazer_lib_rx: Option<Receiver<Result<LibrarySnapshot, String>>>,
+    stable_lib_rx: Option<Receiver<Result<LibrarySnapshot, String>>>,
+    pub(crate) library_cache_dirty: bool,
+    pub(crate) cached_filtered_beatmaps: Vec<usize>,
+    pub(crate) cached_beatmap_sets: Vec<BeatmapSetGroup>,
+    pub(crate) cached_filtered_scores: Vec<usize>,
+    pub(crate) selected_beatmap_set_key: Option<String>,
+    pub(crate) selected_beatmap_md5: Option<String>,
+    pub(crate) selected_library_score_ids: HashSet<String>,
+    pub(crate) cover_cache: CoverArtCache,
+    pub(crate) selected_tosu_widget: usize,
+    pub(crate) aspect_ratio_preset: String,
+    pub(crate) lock_aspect_ratio: bool,
+    pub(crate) custom_ratio_w: u32,
+    pub(crate) custom_ratio_h: u32,
 
-    queue_mode: bool,
-    queue_items: Vec<QueueItem>,
-    selected_queue_index: Option<usize>,
-    queue_running: bool,
-    queue_cancelled: bool,
+    // Studio & skins
+    pub(crate) replay_summary: Option<ReplaySummary>,
+    pub(crate) available_skins: Vec<SkinSummary>,
+    pub(crate) skin_filter: String,
+    pub(crate) custom_output_dir: String,
+    pub(crate) custom_output_filename: String,
+    pub(crate) output_ext: String,
 
-    active_workers: Vec<ActiveRenderWorker>,
+    // Batch Queue & Workers
+    pub(crate) queue_mode: bool,
+    pub(crate) queue_items: Vec<QueueItem>,
+    pub(crate) queue_running: bool,
+    pub(crate) queue_cancelled: bool,
+    pub(crate) active_workers: Vec<ActiveRenderWorker>,
     next_worker_slot: usize,
     last_spawn_instant: Option<Instant>,
     sys_monitor: SystemMonitorHandle,
-    sys_resources: SystemResources,
-    resource_wait_reason: Option<String>,
+    pub(crate) sys_resources: SystemResources,
+    pub(crate) resource_wait_reason: Option<String>,
 
+    // Settings persistence
     settings_path: PathBuf,
     last_saved_json: String,
     last_save_check: Instant,
 
-    is_rendering: bool,
-    render_phase: String,
-    render_status_text: String,
-    render_frame: u32,
-    render_est_total_frames: u32,
-    render_video_time_ms: f64,
-    render_fps: f64,
-    render_eta_sec: f64,
-    last_completed_output: Option<String>,
-    last_error: Option<String>,
-    logs: Vec<String>,
-
-    preview_texture: Option<TextureHandle>,
+    // Render status & preview
+    pub(crate) is_rendering: bool,
+    pub(crate) render_phase: String,
+    pub(crate) render_status_text: String,
+    pub(crate) render_frame: u32,
+    pub(crate) render_est_total_frames: u32,
+    pub(crate) render_video_time_ms: f64,
+    pub(crate) render_fps: f64,
+    pub(crate) render_eta_sec: f64,
+    pub(crate) last_completed_output: Option<String>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) logs: Vec<String>,
+    pub(crate) preview_texture: Option<TextureHandle>,
     last_preview_mtime: Option<std::time::SystemTime>,
     preview_file_path: PathBuf,
 }
 
 impl OsuReplayStudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply_vector_theme(&cc.egui_ctx);
-
         let renderer_exe = find_renderer_exe();
         let preview_file_path = std::env::temp_dir()
             .join("OsuReplayStudio")
@@ -90,13 +140,58 @@ impl OsuReplayStudioApp {
         let loaded_settings = PersistedSettings::load_from(&settings_path);
         let had_saved = loaded_settings.is_some();
         let saved = loaded_settings.unwrap_or_default();
+        let mut compare_settings = saved.compare_settings;
+        compare_settings.migrate_legacy();
+
+        theme::apply_glass_theme(&cc.egui_ctx, &saved.ui_settings);
+
         let sys_monitor = SystemMonitorHandle::start();
         let sys_resources = sys_monitor.snapshot();
 
         let mut app = Self {
+            active_page: NavPage::Library,
             renderer_exe,
             detected_paths: DetectedPaths::default(),
             config: saved.config,
+            ui_settings: saved.ui_settings,
+            compare_settings,
+
+            library_source: LibrarySourceTab::Lazer,
+            library_view_mode: LibraryViewMode::Beatmaps,
+            lazer_library: LibrarySnapshot {
+                source: "lazer".to_string(),
+                ..Default::default()
+            },
+            stable_library: LibrarySnapshot {
+                source: "stable".to_string(),
+                ..Default::default()
+            },
+            lazer_filter: LibraryFilterState::default(),
+            stable_filter: LibraryFilterState::default(),
+            lazer_library_loading: false,
+            stable_library_loading: false,
+            lazer_library_error: None,
+            stable_library_error: None,
+            lazer_lib_rx: None,
+            stable_lib_rx: None,
+            library_cache_dirty: true,
+            cached_filtered_beatmaps: Vec::new(),
+            cached_beatmap_sets: Vec::new(),
+            cached_filtered_scores: Vec::new(),
+            selected_beatmap_set_key: None,
+            selected_beatmap_md5: None,
+            selected_library_score_ids: HashSet::new(),
+            cover_cache: CoverArtCache::new(),
+            selected_tosu_widget: 0,
+            aspect_ratio_preset: if saved.aspect_ratio_preset.trim().is_empty() {
+                "16:9".to_string()
+            } else {
+                saved.aspect_ratio_preset
+            },
+            lock_aspect_ratio: saved.lock_aspect_ratio,
+            custom_ratio_w: saved.custom_ratio_w.max(1),
+            custom_ratio_h: saved.custom_ratio_h.max(1),
+
             replay_summary: None,
             available_skins: Vec::new(),
             skin_filter: String::new(),
@@ -110,10 +205,8 @@ impl OsuReplayStudioApp {
 
             queue_mode: saved.queue_mode,
             queue_items: Vec::new(),
-            selected_queue_index: None,
             queue_running: false,
             queue_cancelled: false,
-
             active_workers: Vec::new(),
             next_worker_slot: 1,
             last_spawn_instant: None,
@@ -127,7 +220,7 @@ impl OsuReplayStudioApp {
 
             is_rendering: false,
             render_phase: "idle".to_string(),
-            render_status_text: "就绪 — 拖拽 .osr（支持多选队列）/ .osk / .osu 文件到窗口即可开始".to_string(),
+            render_status_text: "就绪 — 可从本地谱面库直接选择成绩，或拖入 .osr / .osk / .osu".to_string(),
             render_frame: 0,
             render_est_total_frames: 1,
             render_video_time_ms: 0.0,
@@ -136,24 +229,999 @@ impl OsuReplayStudioApp {
             last_completed_output: None,
             last_error: None,
             logs: Vec::new(),
-
             preview_texture: None,
             last_preview_mtime: None,
             preview_file_path,
         };
 
         if had_saved {
-            app.push_log("已恢复上次保存的参数设置");
+            app.push_log("已恢复上次保存的渲染与玻璃 UI 外观设置");
         }
         app.config.preview_output_path = Some(app.preview_file_path.to_string_lossy().to_string());
-        app.bootstrap_environment(saved.queue_replay_paths, had_saved);
+        app.bootstrap_environment(saved.queue_replay_paths);
         app.last_saved_json = app.build_settings_json();
         app
+    }
+
+    pub fn active_library(&self) -> &LibrarySnapshot {
+        match self.library_source {
+            LibrarySourceTab::Lazer => &self.lazer_library,
+            LibrarySourceTab::Stable => &self.stable_library,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn active_library_filter(&self) -> &LibraryFilterState {
+        match self.library_source {
+            LibrarySourceTab::Lazer => &self.lazer_filter,
+            LibrarySourceTab::Stable => &self.stable_filter,
+        }
+    }
+
+    pub fn active_library_filter_mut(&mut self) -> &mut LibraryFilterState {
+        match self.library_source {
+            LibrarySourceTab::Lazer => &mut self.lazer_filter,
+            LibrarySourceTab::Stable => &mut self.stable_filter,
+        }
+    }
+
+    pub fn ensure_library_filter_cache(&mut self) {
+        if !self.library_cache_dirty {
+            return;
+        }
+        self.library_cache_dirty = false;
+
+        let (lib, filter) = match self.library_source {
+            LibrarySourceTab::Lazer => (&self.lazer_library, &self.lazer_filter),
+            LibrarySourceTab::Stable => (&self.stable_library, &self.stable_filter),
+        };
+
+        let col_set: Option<HashSet<String>> = filter.selected_collection.as_deref().and_then(|name| {
+            lib.collections
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.beatmap_md5s.iter().map(|m| m.to_lowercase()).collect())
+        });
+
+        self.cached_filtered_beatmaps =
+            filter_and_sort_beatmaps(&lib.beatmaps, filter, col_set.as_ref());
+        self.cached_beatmap_sets =
+            group_filtered_beatmaps(&lib.beatmaps, &self.cached_filtered_beatmaps);
+        self.cached_filtered_scores = filter_scores(
+            &lib.scores,
+            &lib.beatmaps,
+            filter,
+            col_set.as_ref(),
+        );
+
+        let keep_set = self.selected_beatmap_set_key.as_deref().is_some_and(|k| {
+            self.cached_beatmap_sets.iter().any(|g| g.set_key == k)
+        });
+        if !keep_set {
+            self.selected_beatmap_set_key = self
+                .cached_beatmap_sets
+                .first()
+                .map(|g| g.set_key.clone());
+        }
+        if let Some(sel_key) = self.selected_beatmap_set_key.as_deref() {
+            if let Some(group) = self.cached_beatmap_sets.iter().find(|g| g.set_key == sel_key) {
+                let keep_diff = self.selected_beatmap_md5.as_deref().is_some_and(|md5| {
+                    group
+                        .difficulty_indices
+                        .iter()
+                        .any(|&idx| lib.beatmaps[idx].md5.eq_ignore_ascii_case(md5))
+                });
+                if !keep_diff {
+                    let best_idx = group
+                        .difficulty_indices
+                        .iter()
+                        .copied()
+                        .max_by_key(|&idx| (lib.beatmaps[idx].replay_count, lib.beatmaps[idx].score_count))
+                        .or_else(|| group.difficulty_indices.first().copied());
+                    self.selected_beatmap_md5 = best_idx.map(|idx| lib.beatmaps[idx].md5.clone());
+                }
+            }
+        }
+    }
+
+    pub fn trigger_load_library(&mut self, tab: LibrarySourceTab) {
+        let Some(exe) = self.renderer_exe.clone() else {
+            let msg = "未找到 OsuReplayRenderer.exe，请先编译渲染后端".to_string();
+            match tab {
+                LibrarySourceTab::Lazer => self.lazer_library_error = Some(msg),
+                LibrarySourceTab::Stable => self.stable_library_error = Some(msg),
+            }
+            return;
+        };
+
+        let lazer_data = self.config.osu_lazer_data_dir.clone();
+        let stable_dir = self.config.osu_stable_dir.clone();
+        let source_str = match tab {
+            LibrarySourceTab::Lazer => "lazer",
+            LibrarySourceTab::Stable => "stable",
+        };
+
+        let (tx, rx) = mpsc::channel();
+        match tab {
+            LibrarySourceTab::Lazer => {
+                self.lazer_library_loading = true;
+                self.lazer_library_error = None;
+                self.lazer_lib_rx = Some(rx);
+            }
+            LibrarySourceTab::Stable => {
+                self.stable_library_loading = true;
+                self.stable_library_error = None;
+                self.stable_lib_rx = Some(rx);
+            }
+        }
+
+        thread::spawn(move || {
+            let res = run_load_library(
+                &exe,
+                source_str,
+                lazer_data.as_deref(),
+                stable_dir.as_deref(),
+            );
+            let _ = tx.send(res);
+        });
+    }
+
+    fn poll_library_loaders(&mut self) {
+        if let Some(rx) = &self.lazer_lib_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.lazer_library_loading = false;
+                self.lazer_lib_rx = None;
+                match res {
+                    Ok(snap) => {
+                        self.push_log(&format!(
+                            "已加载 osu!lazer 本地库: {} 谱面 · {} 成绩 · {} 收藏夹",
+                            snap.beatmaps.len(),
+                            snap.scores.len(),
+                            snap.collections.len()
+                        ));
+                        self.lazer_library = snap;
+                        self.library_cache_dirty = true;
+                    }
+                    Err(e) => {
+                        self.lazer_library_error = Some(e.clone());
+                        self.push_log(&format!("加载 osu!lazer 库失败: {e}"));
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.stable_lib_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.stable_library_loading = false;
+                self.stable_lib_rx = None;
+                match res {
+                    Ok(snap) => {
+                        self.push_log(&format!(
+                            "已加载 osu!stable 本地库: {} 谱面 · {} 成绩 · {} 收藏夹",
+                            snap.beatmaps.len(),
+                            snap.scores.len(),
+                            snap.collections.len()
+                        ));
+                        self.stable_library = snap;
+                        self.library_cache_dirty = true;
+                    }
+                    Err(e) => {
+                        self.stable_library_error = Some(e.clone());
+                        self.push_log(&format!("加载 osu!stable 库失败: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn bootstrap_environment(&mut self, saved_queue_paths: Vec<String>) {
+        self.redetect_paths();
+        self.refresh_skins();
+        self.trigger_load_library(LibrarySourceTab::Lazer);
+        self.trigger_load_library(LibrarySourceTab::Stable);
+
+        for p in saved_queue_paths {
+            if Path::new(&p).exists() {
+                self.add_file_to_queue(p, "auto".to_string());
+            }
+        }
+    }
+
+    pub fn redetect_paths(&mut self) {
+        let Some(exe) = self.renderer_exe.clone() else {
+            self.last_error = Some("未找到 OsuReplayRenderer.exe 后端程序".to_string());
+            return;
+        };
+        match run_detect_paths(&exe) {
+            Ok(paths) => {
+                if self.config.osu_lazer_bin_dir.is_none() {
+                    self.config.osu_lazer_bin_dir = paths.osu_lazer_bin_dir.clone();
+                }
+                if self.config.osu_lazer_data_dir.is_none() {
+                    self.config.osu_lazer_data_dir = paths.osu_lazer_data_dir.clone();
+                }
+                if self.config.osu_stable_dir.is_none() {
+                    self.config.osu_stable_dir = paths.osu_stable_dir.clone();
+                }
+                self.detected_paths = paths;
+                self.push_log("已自动检测本机 osu!lazer 与 osu!stable 路径");
+            }
+            Err(e) => {
+                self.push_log(&format!("路径检测失败: {e}"));
+            }
+        }
+    }
+
+    pub fn refresh_skins(&mut self) {
+        let Some(exe) = self.renderer_exe.clone() else {
+            return;
+        };
+        match run_list_skins(
+            &exe,
+            self.config.osu_lazer_data_dir.as_deref(),
+            self.config.osu_stable_dir.as_deref(),
+        ) {
+            Ok(skins) => {
+                self.push_log(&format!("已扫描 {} 套本地皮肤 (Lazer + Stable)", skins.len()));
+                self.available_skins = skins;
+            }
+            Err(e) => self.push_log(&format!("扫描皮肤失败: {e}")),
+        }
+    }
+
+    pub fn push_log(&mut self, msg: &str) {
+        self.logs.push(msg.to_string());
+        if self.logs.len() > 250 {
+            self.logs.drain(0..50);
+        }
+    }
+
+    pub fn load_replay_path(&mut self, replay_path: String, source_override: Option<&str>) {
+        self.config.replay_path = replay_path.clone();
+        if let Some(src) = source_override {
+            self.config.client_mode = src.to_string();
+            self.config.preferred_beatmap_source = src.to_string();
+            self.config.use_classic_scoring = src.eq_ignore_ascii_case("stable");
+        }
+        let Some(exe) = self.renderer_exe.clone() else {
+            return;
+        };
+        let src = source_override.unwrap_or(&self.config.preferred_beatmap_source);
+        match run_inspect_replay(
+            &exe,
+            &replay_path,
+            self.config.beatmap_path.as_deref(),
+            src,
+            self.config.osu_lazer_data_dir.as_deref(),
+            self.config.osu_stable_dir.as_deref(),
+        ) {
+            Ok(summary) => {
+                if let Some(bm) = &summary.beatmap {
+                    self.custom_output_filename = sanitize_filename(&format!(
+                        "{} - {} [{}] ({})",
+                        bm.artist, bm.title, bm.version, summary.player_name
+                    ));
+                } else {
+                    let stem = Path::new(&replay_path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "osu_replay_output".to_string());
+                    self.custom_output_filename = sanitize_filename(&stem);
+                }
+                self.replay_summary = Some(summary);
+                self.last_error = None;
+            }
+            Err(e) => {
+                self.last_error = Some(format!("解析回放失败: {e}"));
+                self.push_log(&format!("解析回放失败: {e}"));
+            }
+        }
+    }
+
+    pub fn export_library_score_immediately(&mut self, sc: &LibraryScoreItem) {
+        if !sc.has_replay || sc.replay_path.is_empty() {
+            self.last_error = Some("该成绩没有本地 .osr 回放文件".to_string());
+            return;
+        }
+        self.config.beatmap_path = None;
+        self.load_replay_path(sc.replay_path.clone(), Some(&sc.source));
+        self.custom_output_filename = sanitize_filename(&format!(
+            "{} - {} [{}] ({})",
+            sc.beatmap_artist, sc.beatmap_title, sc.beatmap_version, sc.player_name
+        ));
+        self.active_page = NavPage::Studio;
+        if !self.is_rendering {
+            self.start_single_render();
+        }
+    }
+
+    pub fn enqueue_library_score(&mut self, sc: &LibraryScoreItem) {
+        if !sc.has_replay || sc.replay_path.is_empty() {
+            return;
+        }
+        if self.queue_items.iter().any(|q| {
+            q.replay_path.eq_ignore_ascii_case(&sc.replay_path)
+                && matches!(q.status, QueueItemStatus::Pending | QueueItemStatus::Rendering)
+        }) {
+            return;
+        }
+        let stem = sanitize_filename(&format!(
+            "{} - {} [{}] ({})",
+            sc.beatmap_artist, sc.beatmap_title, sc.beatmap_version, sc.player_name
+        ));
+        let item = QueueItem {
+            replay_path: sc.replay_path.clone(),
+            source: sc.source.clone(),
+            display_name: format!("{} · {:.2}% ({})", sc.player_name, sc.accuracy, sc.grade),
+            mode_name: sc.mode_name.clone(),
+            beatmap_label: format!(
+                "{} - {} [{}]",
+                sc.beatmap_artist, sc.beatmap_title, sc.beatmap_version
+            ),
+            output_filename: stem,
+            status: QueueItemStatus::Pending,
+            output_path: None,
+            summary: None,
+            progress_fraction: 0.0,
+            current_fps: 0.0,
+        };
+        self.queue_items.push(item);
+        self.push_log(&format!(
+            "已加入导出队列 [{}]: {} - {}",
+            sc.source, sc.beatmap_title, sc.player_name
+        ));
+    }
+
+    pub fn add_selected_library_scores_to_queue(&mut self) {
+        let selected_ids = self.selected_library_score_ids.clone();
+        if selected_ids.is_empty() {
+            return;
+        }
+        let matching: Vec<LibraryScoreItem> = self
+            .lazer_library
+            .scores
+            .iter()
+            .chain(self.stable_library.scores.iter())
+            .filter(|s| s.has_replay && selected_ids.contains(&s.score_id))
+            .cloned()
+            .collect();
+        let count = matching.len();
+        for sc in &matching {
+            self.enqueue_library_score(sc);
+        }
+        self.selected_library_score_ids.clear();
+        if count > 0 {
+            self.active_page = NavPage::Queue;
+        }
+    }
+
+    pub fn assign_library_score_to_compare(
+        &mut self,
+        sc: &LibraryScoreItem,
+        slot_idx: Option<usize>,
+    ) {
+        if !sc.has_replay || sc.replay_path.is_empty() {
+            return;
+        }
+        self.compare_settings.migrate_legacy();
+        let target_idx = match slot_idx {
+            Some(i) => i.min(crate::models::MAX_COMPARE_SLOTS - 1),
+            None => {
+                if let Some(empty) = self
+                    .compare_settings
+                    .slots
+                    .iter()
+                    .position(|s| s.replay_path.trim().is_empty())
+                {
+                    empty
+                } else if self.compare_settings.slots.len() < crate::models::MAX_COMPARE_SLOTS {
+                    self.compare_settings
+                        .slots
+                        .push(crate::models::CompareSlotState::default());
+                    self.compare_settings.slots.len() - 1
+                } else {
+                    crate::models::MAX_COMPARE_SLOTS - 1
+                }
+            }
+        };
+
+        while self.compare_settings.slots.len() <= target_idx {
+            self.compare_settings
+                .slots
+                .push(crate::models::CompareSlotState::default());
+        }
+
+        let slot = &mut self.compare_settings.slots[target_idx];
+        slot.replay_path = sc.replay_path.clone();
+        slot.beatmap_path = None;
+        slot.source = sc.source.clone();
+        slot.use_classic_scoring = sc.source.eq_ignore_ascii_case("stable");
+        slot.label = format!("{} ({} · {:.2}%)", sc.player_name, sc.grade, sc.accuracy);
+        self.compare_settings.selected_slot_idx = target_idx;
+        self.compare_settings.sync_legacy_mirrors();
+        self.compare_settings.output_filename =
+            sanitize_filename(&format!("VS_{}_{}", sc.beatmap_title, sc.beatmap_version));
+        self.push_log(&format!(
+            "已将 {} 的成绩加入同屏对比槽位 #{}",
+            sc.player_name,
+            target_idx + 1
+        ));
+    }
+
+    pub fn add_file_to_queue(&mut self, replay_path: String, source: String) {
+        if self.queue_items.iter().any(|q| q.replay_path == replay_path) {
+            return;
+        }
+        let stem = Path::new(&replay_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "replay".to_string());
+        let mut item = QueueItem {
+            replay_path: replay_path.clone(),
+            source: source.clone(),
+            display_name: stem.clone(),
+            mode_name: String::new(),
+            beatmap_label: String::new(),
+            output_filename: sanitize_filename(&stem),
+            status: QueueItemStatus::Pending,
+            output_path: None,
+            summary: None,
+            progress_fraction: 0.0,
+            current_fps: 0.0,
+        };
+        if let Some(exe) = &self.renderer_exe {
+            if let Ok(rs) = run_inspect_replay(
+                exe,
+                &replay_path,
+                None,
+                &source,
+                self.config.osu_lazer_data_dir.as_deref(),
+                self.config.osu_stable_dir.as_deref(),
+            ) {
+                item.mode_name = rs.mode_name.clone();
+                if let Some(bm) = &rs.beatmap {
+                    item.beatmap_label = format!("{} - {} [{}]", bm.artist, bm.title, bm.version);
+                    item.output_filename = sanitize_filename(&format!(
+                        "{} - {} [{}] ({})",
+                        bm.artist, bm.title, bm.version, rs.player_name
+                    ));
+                }
+                item.display_name = format!("{} · {:.2}%", rs.player_name, rs.accuracy);
+                item.summary = Some(rs);
+            }
+        }
+        self.queue_items.push(item);
+    }
+
+    pub fn start_single_render(&mut self) {
+        let Some(exe) = self.renderer_exe.clone() else {
+            self.last_error = Some("未找到 OsuReplayRenderer.exe".to_string());
+            return;
+        };
+        if self.config.replay_path.trim().is_empty() {
+            self.last_error = Some("请先选择一个回放文件".to_string());
+            return;
+        }
+
+        let mut used = HashSet::new();
+        let out_path = resolve_unique_output_path(
+            &self.custom_output_dir,
+            &self.custom_output_filename,
+            &self.output_ext,
+            &mut used,
+        );
+
+        let mut cfg = self.config.clone();
+        cfg.output_path = out_path.to_string_lossy().to_string();
+        cfg.preview_output_path = Some(self.preview_file_path.to_string_lossy().to_string());
+
+        match spawn_render_job(&exe, &cfg) {
+            Ok(job) => {
+                let slot_id = self.next_worker_slot;
+                self.next_worker_slot += 1;
+                self.active_workers.push(ActiveRenderWorker {
+                    slot_id,
+                    queue_index: None,
+                    display_name: self.custom_output_filename.clone(),
+                    job,
+                    phase: "init".to_string(),
+                    frame: 0,
+                    est_total_frames: 1,
+                    render_fps: 0.0,
+                    eta_seconds: 0.0,
+                    preview_path: self.preview_file_path.clone(),
+                });
+                self.is_rendering = true;
+                self.queue_running = false;
+                self.last_error = None;
+                self.render_frame = 0;
+                self.render_est_total_frames = 1;
+                self.render_status_text = "正在启动渲染引擎...".to_string();
+                self.push_log(&format!("开始单任务渲染 -> {}", cfg.output_path));
+            }
+            Err(e) => {
+                self.last_error = Some(e.clone());
+                self.push_log(&format!("启动渲染失败: {e}"));
+            }
+        }
+    }
+
+    pub fn start_compare_render(&mut self) {
+        let Some(exe) = self.renderer_exe.clone() else {
+            self.last_error = Some("未找到 OsuReplayRenderer.exe".to_string());
+            return;
+        };
+        self.compare_settings.migrate_legacy();
+        if self.compare_settings.slots.len() < 2 {
+            self.last_error = Some("同屏对比至少需要 2 个槽位".to_string());
+            return;
+        }
+        for (i, s) in self.compare_settings.slots.iter().enumerate() {
+            if s.replay_path.trim().is_empty() {
+                self.last_error = Some(format!("对比槽位 #{} 尚未选择回放文件", i + 1));
+                return;
+            }
+        }
+
+        let mut used = HashSet::new();
+        let out_path = resolve_unique_output_path(
+            &self.custom_output_dir,
+            &self.compare_settings.output_filename,
+            &self.output_ext,
+            &mut used,
+        );
+
+        let make_slot_cfg = |slot: &crate::models::CompareSlotState, idx: usize, base: &RenderConfig| -> RenderConfig {
+            let mut c = base.clone();
+            c.replay_path = slot.replay_path.clone();
+            c.beatmap_path = slot.beatmap_path.clone().filter(|s| !s.trim().is_empty());
+            c.skin_path = slot.skin_path.clone();
+            c.client_mode = slot.source.clone();
+            c.preferred_beatmap_source = slot.source.clone();
+            c.background_dim = slot.background_dim;
+            c.background_blur = slot.background_blur;
+            c.show_storyboard_and_video = slot.show_storyboard_and_video;
+            c.lighten_during_breaks = slot.lighten_during_breaks;
+            c.use_beatmap_skins = slot.use_beatmap_skins;
+            c.use_beatmap_colours = slot.use_beatmap_colours;
+            c.mania_scroll_speed = slot.mania_scroll_speed;
+            c.mania_scroll_direction = slot.mania_scroll_direction.clone();
+            c.show_hud = slot.show_hud;
+            c.show_key_overlay = slot.show_key_overlay;
+            c.show_leaderboard = slot.show_leaderboard;
+            c.auto_skip_intro = slot.auto_skip_intro;
+            c.show_results_screen = slot.show_results_screen;
+            c.use_skinned_results_v2 = slot.use_skinned_results_v2;
+            c.use_classic_scoring = slot.use_classic_scoring;
+            c.master_volume = slot.master_volume;
+            c.music_volume = slot.music_volume;
+            c.keysound_volume = slot.keysound_volume;
+            c.use_beatmap_hitsounds = slot.use_beatmap_hitsounds;
+            c.audio_offset_ms = slot.audio_offset_ms;
+            c.comparison_label = if slot.label.trim().is_empty() {
+                Some(format!("#{}", idx + 1))
+            } else {
+                Some(slot.label.clone())
+            };
+            let mut tosu = base.tosu_overlay.clone().unwrap_or_default();
+            tosu.enabled = slot.enable_tosu_overlay;
+            if !slot.tosu_theme_override.trim().is_empty() {
+                tosu.theme = slot.tosu_theme_override.clone();
+            }
+            c.tosu_overlay = Some(tosu);
+            c
+        };
+
+        let slot_configs: Vec<RenderConfig> = self
+            .compare_settings
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| make_slot_cfg(s, i, &self.config))
+            .collect();
+
+        let left_cfg = slot_configs[0].clone();
+        let right_cfg = slot_configs[1].clone();
+
+        let cmp = CompareRenderConfig {
+            left_config: left_cfg,
+            right_config: right_cfg,
+            slots: slot_configs,
+            output_path: out_path.to_string_lossy().to_string(),
+            ffmpeg_path: self.config.ffmpeg_path.clone(),
+            width: crate::models::make_even_clamped(self.config.width),
+            height: crate::models::make_even_clamped(self.config.height),
+            fps: self.config.fps,
+            video_codec: self.config.video_codec.clone(),
+            crf: self.config.crf,
+            encoder_preset: self.config.encoder_preset.clone(),
+            audio_bitrate: self.config.audio_bitrate.clone(),
+            layout: self.compare_settings.layout.clone(),
+            cell_fit_mode: self.compare_settings.cell_fit_mode.clone(),
+            audio_source: self.compare_settings.audio_source.clone(),
+            show_divider: self.compare_settings.show_divider,
+            max_parallel: self.compare_settings.max_parallel,
+            left_label: self.compare_settings.slots.first().map(|s| s.label.clone()).filter(|s| !s.trim().is_empty()),
+            right_label: self.compare_settings.slots.get(1).map(|s| s.label.clone()).filter(|s| !s.trim().is_empty()),
+            render_parallel: self.compare_settings.render_parallel,
+            preview_output_path: Some(self.preview_file_path.to_string_lossy().to_string()),
+        };
+
+        match spawn_compare_render_job(&exe, &cmp) {
+            Ok(job) => {
+                let slot_id = self.next_worker_slot;
+                self.next_worker_slot += 1;
+                self.active_workers.push(ActiveRenderWorker {
+                    slot_id,
+                    queue_index: None,
+                    display_name: format!("同屏对比: {}", self.compare_settings.output_filename),
+                    job,
+                    phase: "compare".to_string(),
+                    frame: 0,
+                    est_total_frames: 1000,
+                    render_fps: 0.0,
+                    eta_seconds: 0.0,
+                    preview_path: self.preview_file_path.clone(),
+                });
+                self.is_rendering = true;
+                self.queue_running = false;
+                self.last_error = None;
+                self.render_frame = 0;
+                self.render_est_total_frames = 1000;
+                self.render_status_text = "正在启动同屏对比渲染...".to_string();
+                self.push_log(&format!("开始同屏对比渲染 -> {}", cmp.output_path));
+            }
+            Err(e) => {
+                self.last_error = Some(e.clone());
+                self.push_log(&format!("启动同屏对比渲染失败: {e}"));
+            }
+        }
+    }
+
+    pub fn start_queue_render(&mut self) {
+        if self.renderer_exe.is_none() {
+            self.last_error = Some("未找到 OsuReplayRenderer.exe".to_string());
+            return;
+        }
+        for item in &mut self.queue_items {
+            if matches!(item.status, QueueItemStatus::Failed(_)) {
+                item.status = QueueItemStatus::Pending;
+                item.progress_fraction = 0.0;
+            }
+        }
+        self.queue_running = true;
+        self.queue_cancelled = false;
+        self.is_rendering = true;
+        self.last_error = None;
+        self.try_schedule_queue_workers();
+    }
+
+    fn try_schedule_queue_workers(&mut self) {
+        if !self.queue_running || self.queue_cancelled {
+            return;
+        }
+        let Some(exe) = self.renderer_exe.clone() else {
+            return;
+        };
+
+        let target_conc = if self.config.render_speed_mode == "turbo" {
+            if self.config.turbo_max_concurrent > 0 {
+                self.config.turbo_max_concurrent
+            } else {
+                compute_recommended_concurrency(
+                    &self.sys_resources,
+                    self.config.width,
+                    self.config.height,
+                    &self.config.turbo_backend,
+                )
+            }
+        } else {
+            1
+        };
+
+        let mut used_paths: HashSet<String> = self
+            .queue_items
+            .iter()
+            .filter_map(|i| i.output_path.as_ref().map(|p| p.to_lowercase()))
+            .collect();
+
+        loop {
+            let next_idx = self
+                .queue_items
+                .iter()
+                .position(|i| matches!(i.status, QueueItemStatus::Pending));
+            let Some(idx) = next_idx else {
+                self.resource_wait_reason = None;
+                break;
+            };
+
+            if let Some(last) = self.last_spawn_instant {
+                if !self.active_workers.is_empty() && last.elapsed() < Duration::from_millis(900) {
+                    break;
+                }
+            }
+
+            if let Err(reason) = can_spawn_another_worker(
+                &self.sys_resources,
+                self.active_workers.len(),
+                target_conc,
+                self.config.width,
+                self.config.height,
+                &self.config.turbo_backend,
+            ) {
+                self.resource_wait_reason = Some(reason);
+                break;
+            }
+            self.resource_wait_reason = None;
+
+            let item_clone = self.queue_items[idx].clone();
+            let out_path = resolve_unique_output_path(
+                &self.custom_output_dir,
+                &item_clone.output_filename,
+                &self.output_ext,
+                &mut used_paths,
+            );
+
+            let slot_id = self.next_worker_slot;
+            self.next_worker_slot += 1;
+            let worker_preview = std::env::temp_dir()
+                .join("OsuReplayStudio")
+                .join(format!("live_preview_{slot_id}.jpg"));
+
+            let mut cfg = self.config.clone();
+            cfg.replay_path = item_clone.replay_path.clone();
+            cfg.output_path = out_path.to_string_lossy().to_string();
+            cfg.client_mode = item_clone.source.clone();
+            cfg.preferred_beatmap_source = item_clone.source.clone();
+            if item_clone.source.eq_ignore_ascii_case("stable") {
+                cfg.use_classic_scoring = true;
+            }
+            cfg.beatmap_path = None;
+            cfg.preview_output_path = Some(worker_preview.to_string_lossy().to_string());
+            if target_conc > 1 && self.config.turbo_backend == "cpu_multi" {
+                let per_t = (self.sys_resources.cpu_logical_cores / target_conc).max(2);
+                cfg.encoder_threads = per_t;
+            }
+
+            match spawn_render_job(&exe, &cfg) {
+                Ok(job) => {
+                    self.queue_items[idx].status = QueueItemStatus::Rendering;
+                    self.queue_items[idx].output_path = Some(cfg.output_path.clone());
+                    self.active_workers.push(ActiveRenderWorker {
+                        slot_id,
+                        queue_index: Some(idx),
+                        display_name: item_clone.display_name,
+                        job,
+                        phase: "init".to_string(),
+                        frame: 0,
+                        est_total_frames: 1,
+                        render_fps: 0.0,
+                        eta_seconds: 0.0,
+                        preview_path: worker_preview,
+                    });
+                    self.last_spawn_instant = Some(Instant::now());
+                    self.push_log(&format!("队列任务 #{} 开始 -> {}", idx + 1, cfg.output_path));
+                }
+                Err(e) => {
+                    self.queue_items[idx].status = QueueItemStatus::Failed(e.clone());
+                    self.push_log(&format!("队列任务 #{} 启动失败: {e}", idx + 1));
+                }
+            }
+        }
+
+        if self.active_workers.is_empty() {
+            self.queue_running = false;
+            self.is_rendering = false;
+        }
+    }
+
+    pub fn cancel_all_renders(&mut self) {
+        self.queue_cancelled = true;
+        self.queue_running = false;
+        for w in &self.active_workers {
+            w.job.cancel();
+        }
+        self.active_workers.clear();
+        for item in &mut self.queue_items {
+            if matches!(item.status, QueueItemStatus::Rendering) {
+                item.status = QueueItemStatus::Pending;
+                item.progress_fraction = 0.0;
+            }
+        }
+        self.is_rendering = false;
+        self.render_status_text = "已取消渲染".to_string();
+        self.push_log("已取消所有活动渲染任务");
+    }
+
+    pub fn open_output_folder(&self) {
+        let dir = if self.custom_output_dir.trim().is_empty() {
+            crate::models::default_output_dir()
+        } else {
+            self.custom_output_dir.clone()
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        }
+    }
+
+    fn poll_workers(&mut self, ctx: &egui::Context) {
+        if self.active_workers.is_empty() {
+            return;
+        }
+
+        let mut finished_indices = Vec::new();
+        let mut preview_to_load: Option<PathBuf> = None;
+
+        for (w_idx, w) in self.active_workers.iter_mut().enumerate() {
+            while let Ok(ev) = w.job.rx.try_recv() {
+                match ev {
+                    RendererEvent::Status { phase, message } => {
+                        w.phase = phase.clone();
+                        self.render_phase = phase;
+                        self.render_status_text = message.clone();
+                        self.logs.push(format!("[#{}] {message}", w.slot_id));
+                    }
+                    RendererEvent::Progress {
+                        phase,
+                        frame,
+                        estimated_total_frames,
+                        video_time_ms,
+                        render_fps,
+                        eta_seconds,
+                        preview_path,
+                    } => {
+                        w.phase = phase.clone();
+                        w.frame = frame;
+                        w.est_total_frames = estimated_total_frames.max(1);
+                        w.render_fps = render_fps;
+                        w.eta_seconds = eta_seconds;
+
+                        let frac = (frame as f32 / w.est_total_frames as f32).clamp(0.0, 1.0);
+                        if let Some(q_idx) = w.queue_index {
+                            if let Some(item) = self.queue_items.get_mut(q_idx) {
+                                item.progress_fraction = frac;
+                                item.current_fps = render_fps;
+                            }
+                        }
+                        self.render_phase = phase;
+                        self.render_frame = frame;
+                        self.render_est_total_frames = w.est_total_frames;
+                        self.render_video_time_ms = video_time_ms;
+                        self.render_fps = render_fps;
+                        self.render_eta_sec = eta_seconds;
+
+                        if let Some(p) = preview_path {
+                            preview_to_load = Some(PathBuf::from(p));
+                        }
+                    }
+                    RendererEvent::Completed {
+                        output_path,
+                        total_frames,
+                        duration_seconds,
+                        ..
+                    } => {
+                        if let Some(q_idx) = w.queue_index {
+                            if let Some(item) = self.queue_items.get_mut(q_idx) {
+                                item.status = QueueItemStatus::Completed;
+                                item.progress_fraction = 1.0;
+                                item.output_path = Some(output_path.clone());
+                            }
+                        }
+                        self.last_completed_output = Some(output_path.clone());
+                        self.render_status_text = format!(
+                            "完成 ({total_frames} 帧, {duration_seconds:.1}s)"
+                        );
+                        self.logs.push(format!("[OK] 导出完成: {output_path}"));
+                        finished_indices.push(w_idx);
+                        break;
+                    }
+                    RendererEvent::Error { message } => {
+                        if let Some(q_idx) = w.queue_index {
+                            if let Some(item) = self.queue_items.get_mut(q_idx) {
+                                item.status = QueueItemStatus::Failed(message.clone());
+                            }
+                        }
+                        self.last_error = Some(message.clone());
+                        self.logs.push(format!("[ERR] 错误: {message}"));
+                        finished_indices.push(w_idx);
+                        break;
+                    }
+                    RendererEvent::LogLine(line) => {
+                        self.logs.push(line);
+                    }
+                }
+            }
+        }
+
+        if let Some(pp) = preview_to_load {
+            self.maybe_reload_preview_texture(ctx, &pp);
+        }
+
+        finished_indices.sort_unstable();
+        finished_indices.dedup();
+        for idx in finished_indices.into_iter().rev() {
+            if idx < self.active_workers.len() {
+                self.active_workers.remove(idx);
+            }
+        }
+
+        if self.queue_running {
+            self.try_schedule_queue_workers();
+        } else if self.active_workers.is_empty() {
+            self.is_rendering = false;
+        }
+    }
+
+    fn maybe_reload_preview_texture(&mut self, ctx: &egui::Context, path: &Path) {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return;
+        };
+        if self.last_preview_mtime == Some(mtime) {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            return;
+        };
+        let rgba = img.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        self.preview_texture = Some(ctx.load_texture(
+            "live_preview_frame",
+            color_image,
+            TextureOptions::LINEAR,
+        ));
+        self.last_preview_mtime = Some(mtime);
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        let mut osr_paths = Vec::new();
+        for f in dropped {
+            let Some(path) = f.path else { continue };
+            let s = path.to_string_lossy().to_string();
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if ext == "osr" {
+                osr_paths.push(s);
+            } else if ext == "osk" || path.is_dir() {
+                self.config.skin_path = s.clone();
+                self.push_log(&format!("已拖入皮肤: {s}"));
+            } else if ext == "osu" || ext == "osz" {
+                self.config.beatmap_path = Some(s.clone());
+                self.push_log(&format!("已拖入谱面: {s}"));
+            }
+        }
+
+        if osr_paths.len() > 1 {
+            for p in osr_paths {
+                self.add_file_to_queue(p, "auto".to_string());
+            }
+            self.active_page = NavPage::Queue;
+        } else if let Some(single) = osr_paths.into_iter().next() {
+            self.load_replay_path(single, None);
+            self.active_page = NavPage::Studio;
+        }
     }
 
     fn build_persisted_settings(&self) -> PersistedSettings {
         PersistedSettings {
             config: self.config.clone(),
+            ui_settings: self.ui_settings.clone(),
+            compare_settings: self.compare_settings.clone(),
             custom_output_dir: self.custom_output_dir.clone(),
             custom_output_filename: self.custom_output_filename.clone(),
             output_ext: self.output_ext.clone(),
@@ -163,15 +1231,15 @@ impl OsuReplayStudioApp {
                 .iter()
                 .map(|i| i.replay_path.clone())
                 .collect(),
+            aspect_ratio_preset: self.aspect_ratio_preset.clone(),
+            lock_aspect_ratio: self.lock_aspect_ratio,
+            custom_ratio_w: self.custom_ratio_w,
+            custom_ratio_h: self.custom_ratio_h,
         }
     }
 
     fn build_settings_json(&self) -> String {
         serde_json::to_string_pretty(&self.build_persisted_settings()).unwrap_or_default()
-    }
-
-    fn save_settings(&mut self) {
-        self.save_settings_inner(false);
     }
 
     fn save_settings_inner(&mut self, force: bool) {
@@ -191,1874 +1259,212 @@ impl OsuReplayStudioApp {
             return;
         }
         self.last_save_check = Instant::now();
-        self.save_settings();
-    }
-
-    fn bootstrap_environment(&mut self, saved_queue_paths: Vec<String>, had_saved: bool) {
-        if let Some(exe) = self.renderer_exe.clone() {
-            match run_detect_paths(&exe) {
-                Ok(paths) => {
-                    self.config.osu_lazer_bin_dir = paths.osu_lazer_bin_dir.clone();
-                    self.config.osu_lazer_data_dir = paths.osu_lazer_data_dir.clone();
-                    self.config.osu_stable_dir = paths.osu_stable_dir.clone();
-                    self.detected_paths = paths;
-                    self.push_log("已自动识别 osu!lazer 与 osu!stable 目录");
-                }
-                Err(e) => {
-                    self.push_log(format!("自动识别路径失败: {e}"));
-                }
-            }
-
-            if let Ok(skins) = run_list_skins(
-                &exe,
-                self.config.osu_lazer_data_dir.as_deref(),
-                self.config.osu_stable_dir.as_deref(),
-            ) {
-                self.available_skins = skins;
-                self.push_log(format!(
-                    "扫描到 {} 个皮肤 (lazer/stable/exports)",
-                    self.available_skins.len()
-                ));
-            }
-        } else {
-            self.last_error = Some(
-                "未找到 OsuReplayRenderer.exe，请先在 renderer/OsuReplayRenderer 执行 dotnet build -c Release".to_string(),
-            );
-        }
-
-        // Preserve restored skin if valid; default to osu!lazer built-in skin if none configured
-        let skin_valid = !self.config.skin_path.trim().is_empty()
-            && (self.config.skin_path.eq_ignore_ascii_case("default")
-                || self.config.skin_path.starts_with("lazer:")
-                || Path::new(&self.config.skin_path).exists());
-        if !skin_valid {
-            self.config.skin_path = "default".to_string();
-        }
-
-        // Restore saved replay if still present on disk
-        if !self.config.replay_path.trim().is_empty()
-            && Path::new(&self.config.replay_path).exists()
-        {
-            let prev_name = self.custom_output_filename.clone();
-            let rp = self.config.replay_path.clone();
-            self.load_replay_path(rp);
-            if had_saved && !prev_name.trim().is_empty() && prev_name != "osu_replay_output" {
-                self.custom_output_filename = prev_name;
-            }
-        }
-
-        // Restore any still-existing queued replays
-        let existing_queue: Vec<PathBuf> = saved_queue_paths
-            .into_iter()
-            .map(PathBuf::from)
-            .filter(|p| p.exists())
-            .collect();
-        if !existing_queue.is_empty() {
-            self.enqueue_replay_paths(existing_queue);
-        }
-
-        self.sync_output_path();
-    }
-
-    fn push_log(&mut self, msg: impl Into<String>) {
-        self.logs.push(msg.into());
-        if self.logs.len() > 200 {
-            self.logs.remove(0);
-        }
-    }
-
-    fn sync_output_path(&mut self) {
-        let dir = if self.custom_output_dir.trim().is_empty() {
-            "output"
-        } else {
-            self.custom_output_dir.trim()
-        };
-        let fname = sanitize_filename(if self.custom_output_filename.trim().is_empty() {
-            "osu_replay_output"
-        } else {
-            self.custom_output_filename.trim()
-        });
-        let ext = self.output_ext.trim().trim_start_matches('.');
-        let full = Path::new(dir).join(format!("{fname}.{ext}"));
-        self.config.output_path = full.to_string_lossy().to_string();
-    }
-
-    fn load_replay_path(&mut self, path: String) {
-        self.config.replay_path = path.clone();
-        self.last_error = None;
-
-        let Some(exe) = self.renderer_exe.clone() else {
-            return;
-        };
-
-        match run_inspect_replay(
-            &exe,
-            &path,
-            self.config.beatmap_path.as_deref(),
-            &self.config.preferred_beatmap_source,
-            self.config.osu_lazer_data_dir.as_deref(),
-            self.config.osu_stable_dir.as_deref(),
-        ) {
-            Ok(summary) => {
-                if let Some(ref bm) = summary.beatmap {
-                    let base = format!(
-                        "{} - {} [{}] ({})",
-                        bm.artist, bm.title, bm.version, summary.player_name
-                    );
-                    self.custom_output_filename = sanitize_filename(&base);
-                    self.sync_output_path();
-                    self.push_log(format!(
-                        "已解析回放: {} | {} - {} [{}] (来源: {})",
-                        summary.mode_name, bm.artist, bm.title, bm.version, bm.source
-                    ));
-                } else {
-                    self.push_log(format!(
-                        "已解析回放 ({})，但未在 lazer/stable 找到谱面 MD5: {}",
-                        summary.mode_name, summary.beatmap_md5
-                    ));
-                }
-                self.replay_summary = Some(summary);
-            }
-            Err(e) => {
-                self.last_error = Some(format!("解析回放失败: {e}"));
-                self.push_log(format!("解析回放失败: {e}"));
-            }
-        }
-    }
-
-    fn enqueue_replay_paths(&mut self, paths: Vec<PathBuf>) {
-        let mut added = 0_usize;
-        let existing: HashSet<String> = self
-            .queue_items
-            .iter()
-            .map(|i| i.replay_path.to_lowercase())
-            .collect();
-        let mut seen = existing;
-
-        for p in paths {
-            let s = p.to_string_lossy().to_string();
-            if !p.exists() || !seen.insert(s.to_lowercase()) {
-                continue;
-            }
-
-            let fallback_stem = p
-                .file_stem()
-                .map(|x| x.to_string_lossy().to_string())
-                .unwrap_or_else(|| "osu_replay".to_string());
-
-            let (display_name, mode_name, beatmap_label, output_filename, summary) =
-                if let Some(ref exe) = self.renderer_exe {
-                    match run_inspect_replay(
-                        exe,
-                        &s,
-                        None,
-                        &self.config.preferred_beatmap_source,
-                        self.config.osu_lazer_data_dir.as_deref(),
-                        self.config.osu_stable_dir.as_deref(),
-                    ) {
-                        Ok(rep) => {
-                            if let Some(ref bm) = rep.beatmap {
-                                let label = format!("{} - {} [{}]", bm.artist, bm.title, bm.version);
-                                let fname = sanitize_filename(&format!(
-                                    "{} - {} [{}] ({})",
-                                    bm.artist, bm.title, bm.version, rep.player_name
-                                ));
-                                (label.clone(), rep.mode_name.clone(), label, fname, Some(rep))
-                            } else {
-                                let label = format!("未找到谱面 MD5: {}", rep.beatmap_md5);
-                                (
-                                    fallback_stem.clone(),
-                                    rep.mode_name.clone(),
-                                    label,
-                                    sanitize_filename(&fallback_stem),
-                                    Some(rep),
-                                )
-                            }
-                        }
-                        Err(e) => {
-                            self.push_log(format!("队列预解析失败 ({fallback_stem}): {e}"));
-                            (
-                                fallback_stem.clone(),
-                                "未知".to_string(),
-                                "待渲染时解析".to_string(),
-                                sanitize_filename(&fallback_stem),
-                                None,
-                            )
-                        }
-                    }
-                } else {
-                    (
-                        fallback_stem.clone(),
-                        "未知".to_string(),
-                        "待渲染时解析".to_string(),
-                        sanitize_filename(&fallback_stem),
-                        None,
-                    )
-                };
-
-            self.queue_items.push(QueueItem {
-                replay_path: s,
-                display_name,
-                mode_name,
-                beatmap_label,
-                output_filename,
-                status: QueueItemStatus::Pending,
-                output_path: None,
-                summary,
-                progress_fraction: 0.0,
-                current_fps: 0.0,
-            });
-            added += 1;
-        }
-
-        if added > 0 {
-            self.push_log(format!("已加入 {added} 个回放到导出队列（当前共 {} 个）", self.queue_items.len()));
-            if self.selected_queue_index.is_none() {
-                self.selected_queue_index = Some(0);
-            }
-            if self.replay_summary.is_none() {
-                self.replay_summary = self.queue_items.first().and_then(|i| i.summary.clone());
-            }
-            self.save_settings();
-        }
-    }
-
-    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
-            return;
-        }
-        let mut osr_paths = Vec::new();
-        let mut other_paths = Vec::new();
-        for file in dropped {
-            if let Some(path) = file.path {
-                let is_osr = !path.is_dir()
-                    && path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("osr"))
-                        .unwrap_or(false);
-                if is_osr {
-                    osr_paths.push(path);
-                } else {
-                    other_paths.push(path);
-                }
-            }
-        }
-
-        if osr_paths.len() > 1 || (osr_paths.len() == 1 && self.queue_mode) {
-            self.queue_mode = true;
-            self.enqueue_replay_paths(osr_paths);
-        } else if let Some(single) = osr_paths.into_iter().next() {
-            self.load_replay_path(single.to_string_lossy().to_string());
-        }
-
-        for path in other_paths {
-            self.ingest_path(path);
-        }
-    }
-
-    fn ingest_path(&mut self, path: PathBuf) {
-        let s = path.to_string_lossy().to_string();
-        if path.is_dir() {
-            if path.join("skin.ini").exists() {
-                self.config.skin_path = s.clone();
-                self.push_log(format!("拖拽载入皮肤目录: {s}"));
-            } else {
-                self.custom_output_dir = s.clone();
-                self.sync_output_path();
-                self.push_log(format!("拖拽设置输出目录: {s}"));
-            }
-            return;
-        }
-
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        match ext.as_str() {
-            "osr" => {
-                if self.queue_mode {
-                    self.enqueue_replay_paths(vec![path]);
-                } else {
-                    self.load_replay_path(s);
-                }
-            }
-            "osk" => {
-                self.config.skin_path = s.clone();
-                self.push_log(format!("拖拽载入皮肤: {s}"));
-            }
-            "osu" | "osz" => {
-                self.config.beatmap_path = Some(s.clone());
-                self.push_log(format!("拖拽指定谱面: {s}"));
-                if !self.config.replay_path.is_empty() {
-                    let rp = self.config.replay_path.clone();
-                    self.load_replay_path(rp);
-                }
-            }
-            _ => {
-                self.push_log(format!("未识别的拖拽文件类型: {s}"));
-            }
-        }
-    }
-
-    fn effective_target_concurrency(&self) -> u32 {
-        if self.config.render_speed_mode != "turbo" {
-            return 1;
-        }
-        if self.config.turbo_max_concurrent == 0 {
-            compute_recommended_concurrency(
-                &self.sys_resources,
-                self.config.width,
-                self.config.height,
-                &self.config.turbo_backend,
-            )
-        } else {
-            self.config.turbo_max_concurrent.clamp(1, 8)
-        }
-    }
-
-    fn slot_preview_path(&self, slot_id: usize) -> PathBuf {
-        std::env::temp_dir()
-            .join("OsuReplayStudio")
-            .join(format!("live_preview_slot_{slot_id}.jpg"))
-    }
-
-    fn start_render(&mut self) {
-        if self.is_rendering {
-            return;
-        }
-        self.sync_output_path();
-        self.save_settings();
-        self.last_error = None;
-        self.last_completed_output = None;
-        self.queue_running = false;
-        self.queue_cancelled = false;
-        self.resource_wait_reason = None;
-
-        if self.config.replay_path.trim().is_empty() || !Path::new(&self.config.replay_path).exists() {
-            self.last_error = Some("请先选择或拖入有效的 .osr 回放文件".to_string());
-            return;
-        }
-
-        let Some(exe) = self.renderer_exe.clone() else {
-            self.last_error = Some("找不到 OsuReplayRenderer.exe 渲染引擎".to_string());
-            return;
-        };
-
-        let mut job_cfg = self.config.clone();
-        job_cfg.encoder_threads = 0;
-        job_cfg.preview_output_path = Some(self.preview_file_path.to_string_lossy().to_string());
-
-        match spawn_render_job(&exe, &job_cfg) {
-            Ok(handle) => {
-                let slot_id = self.next_worker_slot;
-                self.next_worker_slot += 1;
-                self.active_workers.push(ActiveRenderWorker {
-                    slot_id,
-                    queue_index: None,
-                    display_name: Path::new(&job_cfg.replay_path)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "single".to_string()),
-                    job: handle,
-                    phase: "init".to_string(),
-                    frame: 0,
-                    est_total_frames: 1,
-                    render_fps: 0.0,
-                    eta_seconds: 0.0,
-                    preview_path: self.preview_file_path.clone(),
-                });
-                self.is_rendering = true;
-                self.render_phase = "init".to_string();
-                self.render_status_text = "正在启动 osu!lazer 渲染引擎...".to_string();
-                self.render_frame = 0;
-                self.render_est_total_frames = 1;
-                self.render_fps = 0.0;
-                self.render_eta_sec = 0.0;
-                self.push_log(format!("开始渲染 -> {}", self.config.output_path));
-            }
-            Err(e) => {
-                self.last_error = Some(e.clone());
-                self.push_log(format!("启动渲染失败: {e}"));
-            }
-        }
-    }
-
-    fn start_queue_render(&mut self) {
-        if self.is_rendering {
-            return;
-        }
-        if self.queue_items.is_empty() {
-            self.last_error = Some("队列为空，请先批量导入或拖入 .osr 文件".to_string());
-            return;
-        }
-        let has_pending = self
-            .queue_items
-            .iter()
-            .any(|i| matches!(i.status, QueueItemStatus::Pending));
-        if !has_pending {
-            self.last_error = Some("队列中没有待渲染项目（可点“重置失败”或重新导入）".to_string());
-            return;
-        }
-        self.sys_monitor.force_refresh();
-        self.sys_resources = self.sys_monitor.snapshot();
-        self.save_settings();
-        self.last_error = None;
-        self.last_completed_output = None;
-        self.queue_running = true;
-        self.queue_cancelled = false;
-        self.resource_wait_reason = None;
-        self.last_spawn_instant = None;
-
-        let target = self.effective_target_concurrency();
-        self.push_log(format!(
-            "开始批量队列导出（档位: {} | 自适应目标并发: {} | {}）",
-            self.config.render_speed_mode,
-            target,
-            self.sys_resources.short_summary()
-        ));
-        self.pump_queue_workers();
-    }
-
-    fn pump_queue_workers(&mut self) {
-        if !self.queue_running || self.queue_cancelled {
-            return;
-        }
-        let Some(exe) = self.renderer_exe.clone() else {
-            self.queue_running = false;
-            self.is_rendering = !self.active_workers.is_empty();
-            self.last_error = Some("找不到 OsuReplayRenderer.exe 渲染引擎".to_string());
-            return;
-        };
-
-        let target = self.effective_target_concurrency();
-        self.resource_wait_reason = None;
-
-        while let Some(next_idx) = self
-            .queue_items
-            .iter()
-            .position(|i| matches!(i.status, QueueItemStatus::Pending))
-        {
-
-            if !self.active_workers.is_empty() {
-                // Stagger spawns by 1.5s so prior worker's real RAM/VRAM/CPU load registers first.
-                if let Some(last) = self.last_spawn_instant {
-                    if last.elapsed() < Duration::from_millis(1500) {
-                        self.resource_wait_reason = Some("错峰启动中…".to_string());
-                        break;
-                    }
-                }
-                self.sys_resources = self.sys_monitor.snapshot();
-                if let Err(reason) = can_spawn_another_worker(
-                    &self.sys_resources,
-                    self.active_workers.len(),
-                    target,
-                    self.config.width,
-                    self.config.height,
-                    &self.config.turbo_backend,
-                ) {
-                    if self.active_workers.len() < target as usize {
-                        self.resource_wait_reason = Some(reason);
-                    }
-                    break;
-                }
-            }
-
-            let mut used_paths: HashSet<String> = self
-                .queue_items
-                .iter()
-                .filter_map(|i| i.output_path.as_ref().map(|p| p.to_lowercase()))
-                .collect();
-
-            let item_stem = self.queue_items[next_idx].output_filename.clone();
-            let out_path = resolve_unique_output_path(
-                &self.custom_output_dir,
-                &item_stem,
-                &self.output_ext,
-                &mut used_paths,
-            );
-            let out_str = out_path.to_string_lossy().to_string();
-
-            let slot_id = self.next_worker_slot;
-            self.next_worker_slot += 1;
-            let preview_path = self.slot_preview_path(slot_id);
-
-            let mut job_cfg = self.config.clone();
-            job_cfg.replay_path = self.queue_items[next_idx].replay_path.clone();
-            job_cfg.beatmap_path = None; // Auto-resolve per replay from lazer / stable
-            job_cfg.output_path = out_str.clone();
-            job_cfg.preview_output_path = Some(preview_path.to_string_lossy().to_string());
-            if target > 1 && job_cfg.turbo_backend.eq_ignore_ascii_case("cpu_multi") {
-                job_cfg.encoder_threads = (self.sys_resources.cpu_logical_cores / target).max(2);
-            } else {
-                job_cfg.encoder_threads = 0;
-            }
-
-            let total = self.queue_items.len();
-            let disp = self.queue_items[next_idx].display_name.clone();
-            self.queue_items[next_idx].status = QueueItemStatus::Rendering;
-            self.queue_items[next_idx].output_path = Some(out_str.clone());
-            self.queue_items[next_idx].progress_fraction = 0.0;
-            self.queue_items[next_idx].current_fps = 0.0;
-
-            match spawn_render_job(&exe, &job_cfg) {
-                Ok(handle) => {
-                    self.active_workers.push(ActiveRenderWorker {
-                        slot_id,
-                        queue_index: Some(next_idx),
-                        display_name: disp.clone(),
-                        job: handle,
-                        phase: "init".to_string(),
-                        frame: 0,
-                        est_total_frames: 1,
-                        render_fps: 0.0,
-                        eta_seconds: 0.0,
-                        preview_path,
-                    });
-                    self.last_spawn_instant = Some(Instant::now());
-                    self.is_rendering = true;
-                    self.render_phase = "init".to_string();
-                    self.push_log(format!(
-                        "[并发 {}/{target} | 队列 #{}/{total}] 开始渲染: {disp} -> {out_str}",
-                        self.active_workers.len(),
-                        next_idx + 1,
-                    ));
-                }
-                Err(e) => {
-                    self.queue_items[next_idx].status = QueueItemStatus::Failed(e.clone());
-                    self.push_log(format!("[队列] 启动失败 ({disp}): {e}"));
-                    continue;
-                }
-            }
-        }
-
-        if self.active_workers.is_empty() {
-            let has_pending = self
-                .queue_items
-                .iter()
-                .any(|i| matches!(i.status, QueueItemStatus::Pending));
-            if !has_pending {
-                let completed = self
-                    .queue_items
-                    .iter()
-                    .filter(|i| matches!(i.status, QueueItemStatus::Completed))
-                    .count();
-                let failed = self
-                    .queue_items
-                    .iter()
-                    .filter(|i| matches!(i.status, QueueItemStatus::Failed(_)))
-                    .count();
-                self.queue_running = false;
-                self.is_rendering = false;
-                self.resource_wait_reason = None;
-                self.render_phase = if failed > 0 && completed == 0 {
-                    "error".to_string()
-                } else {
-                    "completed".to_string()
-                };
-                self.render_status_text = format!("队列导出完成！成功 {completed} 个，失败 {failed} 个");
-                self.push_log(self.render_status_text.clone());
-            }
-        }
-    }
-
-    fn poll_render_events(&mut self, ctx: &egui::Context) {
-        let refresh_interval = if self.queue_running {
-            Duration::from_millis(1500)
-        } else {
-            Duration::from_millis(4000)
-        };
-        self.sys_monitor.request_refresh_if_due(refresh_interval);
-        self.sys_resources = self.sys_monitor.snapshot();
-
-        let mut finished_slots: Vec<usize> = Vec::new();
-        let mut preview_to_load: Option<PathBuf> = None;
-
-        for w_idx in 0..self.active_workers.len() {
-            let mut events = Vec::new();
-            while let Ok(ev) = self.active_workers[w_idx].job.rx.try_recv() {
-                events.push(ev);
-            }
-
-            let slot_id = self.active_workers[w_idx].slot_id;
-            let q_idx = self.active_workers[w_idx].queue_index;
-            let w_name = self.active_workers[w_idx].display_name.clone();
-            let w_preview = self.active_workers[w_idx].preview_path.clone();
-
-            for ev in events {
-                match ev {
-                    RendererEvent::Status { phase, message } => {
-                        self.active_workers[w_idx].phase = phase.clone();
-                        if !self.queue_running {
-                            self.render_phase = phase;
-                            self.render_status_text = message.clone();
-                        }
-                        if self.active_workers.len() > 1 {
-                            self.push_log(format!("[#{slot_id}] {message}"));
-                        } else {
-                            self.push_log(message);
-                        }
-                    }
-                    RendererEvent::Progress {
-                        phase,
-                        frame,
-                        estimated_total_frames,
-                        video_time_ms,
-                        render_fps,
-                        eta_seconds,
-                        preview_path,
-                    } => {
-                        let est = estimated_total_frames.max(1);
-                        self.active_workers[w_idx].phase = phase.clone();
-                        self.active_workers[w_idx].frame = frame;
-                        self.active_workers[w_idx].est_total_frames = est;
-                        self.active_workers[w_idx].render_fps = render_fps;
-                        self.active_workers[w_idx].eta_seconds = eta_seconds;
-
-                        if let Some(qi) = q_idx {
-                            if let Some(item) = self.queue_items.get_mut(qi) {
-                                item.progress_fraction = (frame as f32 / est as f32).clamp(0.0, 0.99);
-                                item.current_fps = render_fps;
-                            }
-                        }
-
-                        if !self.queue_running {
-                            self.render_phase = phase;
-                            self.render_frame = frame;
-                            self.render_est_total_frames = est;
-                            self.render_video_time_ms = video_time_ms;
-                            self.render_fps = render_fps;
-                            self.render_eta_sec = eta_seconds;
-                            self.render_status_text = format!(
-                                "帧 {} / ~{} | 速度 {:.1} fps | 预计剩余 {:.0}s",
-                                frame, est, render_fps, eta_seconds
-                            );
-                        }
-
-                        if preview_path.is_some() {
-                            let is_preferred = self.selected_queue_index == q_idx || w_idx == 0;
-                            if is_preferred || preview_to_load.is_none() {
-                                preview_to_load = Some(w_preview.clone());
-                            }
-                        }
-                    }
-                    RendererEvent::Completed {
-                        output_path,
-                        total_frames,
-                        duration_seconds,
-                        captured_samples,
-                    } => {
-                        self.last_completed_output = Some(output_path.clone());
-                        if let Some(qi) = q_idx {
-                            if let Some(item) = self.queue_items.get_mut(qi) {
-                                item.status = QueueItemStatus::Completed;
-                                item.output_path = Some(output_path.clone());
-                                item.progress_fraction = 1.0;
-                                item.current_fps = 0.0;
-                            }
-                        }
-                        if !self.queue_running {
-                            self.render_phase = "completed".to_string();
-                            self.render_frame = total_frames;
-                            self.render_est_total_frames = total_frames.max(1);
-                            self.render_status_text = format!(
-                                "渲染完成！共 {total_frames} 帧 ({duration_seconds:.2}s)，捕获 {captured_samples} 个音效事件"
-                            );
-                        }
-                        self.push_log(format!(
-                            "渲染成功 ({w_name}): {output_path} ({total_frames}帧, {captured_samples}音效)"
-                        ));
-                        finished_slots.push(slot_id);
-                    }
-                    RendererEvent::Error { message } => {
-                        self.last_error = Some(message.clone());
-                        if let Some(qi) = q_idx {
-                            if let Some(item) = self.queue_items.get_mut(qi) {
-                                item.current_fps = 0.0;
-                                if self.queue_cancelled {
-                                    item.status = QueueItemStatus::Pending;
-                                    item.progress_fraction = 0.0;
-                                } else {
-                                    item.status = QueueItemStatus::Failed(message.clone());
-                                }
-                            }
-                        }
-                        if !self.queue_running {
-                            self.render_phase = "error".to_string();
-                            self.render_status_text = format!("渲染失败: {message}");
-                        }
-                        self.push_log(format!("错误 ({w_name}): {message}"));
-                        finished_slots.push(slot_id);
-                    }
-                    RendererEvent::LogLine(line) => {
-                        self.push_log(line);
-                    }
-                }
-            }
-        }
-
-        if let Some(p) = preview_to_load {
-            self.try_reload_preview(ctx, &p);
-        }
-
-        if !finished_slots.is_empty() {
-            for slot_id in finished_slots {
-                if let Some(pos) = self.active_workers.iter().position(|w| w.slot_id == slot_id) {
-                    let removed = self.active_workers.remove(pos);
-                    if removed.queue_index.is_some() {
-                        let _ = std::fs::remove_file(&removed.preview_path);
-                    }
-                }
-            }
-            if self.queue_running {
-                if self.queue_cancelled && self.active_workers.is_empty() {
-                    self.queue_running = false;
-                    self.is_rendering = false;
-                    self.resource_wait_reason = None;
-                    self.render_phase = "error".to_string();
-                    self.render_status_text = "队列已取消".to_string();
-                } else if !self.queue_cancelled {
-                    self.pump_queue_workers();
-                }
-            } else if self.active_workers.is_empty() {
-                self.is_rendering = false;
-            }
-        } else if self.queue_running && !self.queue_cancelled {
-            // Re-check adaptive admission gate when waiting for RAM/VRAM/CPU/GPU headroom
-            let has_pending = self
-                .queue_items
-                .iter()
-                .any(|i| matches!(i.status, QueueItemStatus::Pending));
-            if has_pending && self.active_workers.len() < self.effective_target_concurrency() as usize {
-                self.pump_queue_workers();
-            }
-        }
-
-        // Update aggregate progress bar during queue runs
-        if self.queue_running && !self.active_workers.is_empty() {
-            let total = self.queue_items.len().max(1);
-            let done = self
-                .queue_items
-                .iter()
-                .filter(|i| matches!(i.status, QueueItemStatus::Completed | QueueItemStatus::Failed(_)))
-                .count();
-            let active_sum_frac: f32 = self
-                .active_workers
-                .iter()
-                .map(|w| (w.frame as f32 / w.est_total_frames.max(1) as f32).clamp(0.0, 0.99))
-                .sum();
-            let combined_fps: f64 = self.active_workers.iter().map(|w| w.render_fps).sum();
-            let agg_frac = ((done as f32 + active_sum_frac) / total as f32).clamp(0.0, 0.99);
-            self.render_frame = (agg_frac * 1000.0).round() as u32;
-            self.render_est_total_frames = 1000;
-            self.render_fps = combined_fps;
-            let wait_suffix = self
-                .resource_wait_reason
-                .as_deref()
-                .map(|r| format!(" | {r}"))
-                .unwrap_or_default();
-            self.render_phase = self
-                .active_workers
-                .first()
-                .map(|w| w.phase.clone())
-                .unwrap_or_else(|| "playing".to_string());
-            self.render_status_text = format!(
-                "[并发 {} | 完成 {done}/{total}] 合计 {:.1} fps | {}{wait_suffix}",
-                self.active_workers.len(),
-                combined_fps,
-                self.sys_resources.short_summary(),
-            );
-        }
-
-        if self.is_rendering {
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
-        }
-    }
-
-    fn try_reload_preview(&mut self, ctx: &egui::Context, path: &Path) {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return;
-        };
-        let Ok(mtime) = meta.modified() else {
-            return;
-        };
-        if self.last_preview_mtime == Some(mtime) {
-            return;
-        }
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                let rgba = dyn_img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                self.preview_texture = Some(ctx.load_texture(
-                    "live_render_preview",
-                    color_img,
-                    TextureOptions::LINEAR,
-                ));
-                self.last_preview_mtime = Some(mtime);
-            }
-        }
+        self.save_settings_inner(false);
     }
 }
 
 impl eframe::App for OsuReplayStudioApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_settings_inner(true);
-    }
-
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let pal = theme::apply_glass_theme(ctx, &self.ui_settings);
+        widgets::paint_ambient_glass_backdrop(ctx, &pal, self.ui_settings.ambient_glow);
+
+        self.sys_monitor.request_refresh_if_due(Duration::from_secs(2));
+        self.sys_resources = self.sys_monitor.snapshot();
+        self.cover_cache.poll_uploads(ctx);
+        self.poll_library_loaders();
+        self.poll_workers(ctx);
         self.handle_dropped_files(ctx);
-        self.poll_render_events(ctx);
         self.maybe_autosave_settings();
 
-        // Top Header Bar
-        egui::TopBottomPanel::top("header_bar")
+        if self.is_rendering || self.lazer_library_loading || self.stable_library_loading {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        let viewport_w = ctx.screen_rect().width();
+        let compact_sidebar = match self.ui_settings.sidebar_mode {
+            SidebarMode::Compact => true,
+            SidebarMode::Expanded => false,
+            SidebarMode::Auto => viewport_w < 1120.0,
+        };
+        let sidebar_w = if compact_sidebar { 64.0 } else { 206.0 };
+
+        // Top Frosted Glass Header Bar
+        egui::TopBottomPanel::top("glass_top_bar")
+            .exact_height(50.0)
             .frame(
                 egui::Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(egui::Margin::symmetric(16.0, 7.0))
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+                    .fill(pal.glass_header)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border_glass))
+                    .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let active_mode = self.replay_summary.as_ref().map(|r| r.mode).unwrap_or(3);
-                    widgets::draw_mode_icon(ui, active_mode, 30.0, true);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("osu!lazer Replay Video Studio")
-                                .size(17.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new("直接调用 osu!lazer 渲染核 · 4模式全支持 · 皮肤/Key音/背景暗度/带皮肤结算画面")
-                                .size(11.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
+                ui.horizontal_centered(|ui| {
+                    let page_title = match self.active_page {
+                        NavPage::Library => "本地谱面与成绩库",
+                        NavPage::Studio => "快速渲染工作室",
+                        NavPage::Compare => "同屏对比工作室",
+                        NavPage::Plugins => "Tosu 实时插件配置",
+                        NavPage::Queue => "批量导出队列",
+                        NavPage::Settings => "系统路径与玻璃外观设置",
+                    };
+                    ui.label(
+                        RichText::new("osu! Replay Video Studio")
+                            .strong()
+                            .size(15.5)
+                            .color(theme::legible_color(pal.accent, pal.is_light)),
+                    );
+                    ui.label(RichText::new("/").color(pal.text_muted));
+                    ui.label(
+                        RichText::new(page_title)
+                            .strong()
+                            .size(14.0)
+                            .color(pal.text_primary),
+                    );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for m in (0..4).rev() {
-                            let is_active = self.replay_summary.as_ref().map(|r| r.mode == m).unwrap_or(false);
-                            widgets::draw_mode_icon(ui, m, 22.0, is_active);
+                        if self.ui_settings.show_header_telemetry && viewport_w >= 920.0 {
+                            ui.label(
+                                RichText::new(self.sys_resources.short_summary())
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                            )
+                            .on_hover_text(self.sys_resources.tooltip_text());
+                            ui.separator();
                         }
-                        ui.label(RichText::new("支持模式:").size(11.5).color(theme::TEXT_MUTED));
+
+                        if self.is_rendering {
+                            let frac = (self.render_frame as f32
+                                / self.render_est_total_frames.max(1) as f32)
+                                .clamp(0.0, 1.0);
+                            if ui
+                                .button(
+                                    RichText::new(format!(
+                                        "● 渲染中 {:.0}% ({:.1}fps)",
+                                        frac * 100.0,
+                                        self.render_fps
+                                    ))
+                                    .color(theme::legible_color(theme::ACCENT_GREEN, pal.is_light))
+                                    .strong(),
+                                )
+                                .clicked()
+                            {
+                                self.active_page = if self.queue_running {
+                                    NavPage::Queue
+                                } else {
+                                    NavPage::Studio
+                                };
+                            }
+                        }
+
+                        if viewport_w >= 780.0 {
+                            let stable_ok = self.config.osu_stable_dir.is_some();
+                            let lazer_ok = self.config.osu_lazer_data_dir.is_some();
+                            widgets::badge_pill(
+                                ui,
+                                if stable_ok { "● Stable" } else { "○ Stable" },
+                                Color32::from_rgba_unmultiplied(76, 214, 255, if stable_ok { 44 } else { 18 }),
+                                if stable_ok { if pal.is_light { Color32::from_rgb(12, 120, 190) } else { theme::ACCENT_CYAN } } else { pal.text_muted },
+                            );
+                            widgets::badge_pill(
+                                ui,
+                                if lazer_ok { "● Lazer" } else { "○ Lazer" },
+                                Color32::from_rgba_unmultiplied(255, 102, 171, if lazer_ok { 44 } else { 18 }),
+                                if lazer_ok { if pal.is_light { Color32::from_rgb(196, 36, 112) } else { theme::ACCENT_PINK } } else { pal.text_muted },
+                            );
+                        }
                     });
                 });
             });
 
-        // Bottom Render Action & Progress Bar
-        egui::TopBottomPanel::bottom("footer_render_bar")
+        // Left Frosted Glass Navigation Rail (Adaptive Expanded / Compact)
+        egui::SidePanel::left("glass_nav_rail")
+            .exact_width(sidebar_w)
+            .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(egui::Margin::symmetric(16.0, 8.0))
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
+                    .fill(pal.glass_rail)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border_glass))
+                    .inner_margin(egui::Margin::symmetric(8.0, 12.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if !self.is_rendering {
-                        let pending_count = self
-                            .queue_items
-                            .iter()
-                            .filter(|i| matches!(i.status, QueueItemStatus::Pending))
-                            .count();
-                        let btn_label = if self.queue_mode {
-                            format!("▶  开始队列导出 ({pending_count}个)")
-                        } else {
-                            "▶  开始导出视频".to_string()
-                        };
-                        let start_btn = egui::Button::new(
-                            RichText::new(btn_label).size(15.0).strong().color(Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT_PINK)
-                        .rounding(egui::Rounding::same(10.0))
-                        .min_size(egui::vec2(190.0, 36.0));
-                        if ui.add(start_btn).clicked() {
-                            if self.queue_mode {
-                                self.start_queue_render();
-                            } else {
-                                self.start_render();
-                            }
-                        }
-                    } else {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("■  取消渲染").size(14.0).strong().color(Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT_RED)
-                        .rounding(egui::Rounding::same(10.0))
-                        .min_size(egui::vec2(130.0, 36.0));
-                        if ui.add(stop_btn).clicked() {
-                            self.queue_cancelled = true;
-                            for worker in &self.active_workers {
-                                worker.job.cancel();
-                            }
-                        }
+                let q_badge = if self.queue_items.is_empty() {
+                    None
+                } else {
+                    Some(self.queue_items.len().to_string())
+                };
+                let tosu_badge = if self
+                    .config
+                    .tosu_overlay
+                    .as_ref()
+                    .map(|t| t.enabled)
+                    .unwrap_or(false)
+                {
+                    Some("ON".to_string())
+                } else {
+                    None
+                };
+
+                let items: [(NavPage, &str, Option<String>); 6] = [
+                    (NavPage::Library, "谱面与成绩库", None),
+                    (NavPage::Studio, "快速渲染室", None),
+                    (NavPage::Compare, "同屏对比", None),
+                    (NavPage::Plugins, "Tosu 插件", tosu_badge),
+                    (NavPage::Queue, "批量队列", q_badge),
+                    (NavPage::Settings, "外观与设置", None),
+                ];
+
+                for (page, label, badge) in items {
+                    if widgets::nav_rail_item(
+                        ui,
+                        &pal,
+                        page,
+                        label,
+                        self.active_page == page,
+                        compact_sidebar,
+                        badge,
+                    )
+                    .clicked()
+                    {
+                        self.active_page = page;
                     }
-
-                    if let Some(ref out_path) = self.last_completed_output {
-                        if ui.button("📂 打开输出目录").clicked() {
-                            if let Some(parent) = Path::new(out_path).parent() {
-                                let _ = std::process::Command::new("explorer").arg(parent).spawn();
-                            }
-                        }
-                        if ui.button("🎬 播放视频").clicked() {
-                            let _ = std::process::Command::new("cmd")
-                                .args(["/C", "start", "", out_path])
-                                .spawn();
-                        }
-                    }
-
-                    ui.add_space(8.0);
-                    let frac = if self.render_phase == "completed" {
-                        1.0
-                    } else if self.is_rendering {
-                        (self.render_frame as f32 / self.render_est_total_frames.max(1) as f32).clamp(0.0, 0.99)
-                    } else {
-                        0.0
-                    };
-                    let bar_color = match self.render_phase.as_str() {
-                        "completed" => theme::ACCENT_GREEN,
-                        "error" => theme::ACCENT_RED,
-                        "showingresults" | "results" => theme::ACCENT_VIOLET,
-                        "audio_mix" | "muxing" => theme::ACCENT_AMBER,
-                        _ => theme::ACCENT_CYAN,
-                    };
-                    widgets::draw_vector_progress_bar(ui, frac, &self.render_status_text, bar_color);
-                });
-
-                if let Some(ref err) = self.last_error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("⚠ {err}")).color(theme::ACCENT_RED).size(12.0));
                 }
-            });
 
-        // Main Workspace Columns
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(theme::BG_DEEP)
-                    .inner_margin(egui::Margin::same(12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.columns(2, |cols| {
-                    // LEFT COLUMN: Replay / Skin / Beatmap / Output Path
-                    let left_w = cols[0].available_width();
-                    egui::ScrollArea::vertical()
-                        .id_salt("left_col_scroll")
-                        .auto_shrink([false, false])
-                        .show(&mut cols[0], |ui| {
-                            egui::Frame::none()
-                                .inner_margin(egui::Margin {
-                                    left: 0.0,
-                                    right: 6.0,
-                                    top: 0.0,
-                                    bottom: 0.0,
-                                })
-                                .show(ui, |ui| {
-                                    ui.set_max_width((left_w - 6.0).max(200.0));
-                                    self.render_files_and_beatmap_card(ui);
-                                    ui.add_space(8.0);
-                                    self.render_skin_card(ui);
-                                    ui.add_space(8.0);
-                                    self.render_output_and_video_card(ui);
-                                });
-                        });
-
-                    // RIGHT COLUMN: Gameplay & Background / Audio & Keysound / Results / Live Preview
-                    let right_w = cols[1].available_width();
-                    egui::ScrollArea::vertical()
-                        .id_salt("right_col_scroll")
-                        .auto_shrink([false, false])
-                        .show(&mut cols[1], |ui| {
-                            egui::Frame::none()
-                                .inner_margin(egui::Margin {
-                                    left: 0.0,
-                                    right: 6.0,
-                                    top: 0.0,
-                                    bottom: 0.0,
-                                })
-                                .show(ui, |ui| {
-                                    ui.set_max_width((right_w - 6.0).max(200.0));
-                                    self.render_gameplay_and_bg_card(ui);
-                                    ui.add_space(8.0);
-                                    self.render_audio_keysound_card(ui);
-                                    ui.add_space(8.0);
-                                    self.render_results_and_preview_card(ui);
-                                });
-                        });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    let toggle_lbl = if compact_sidebar { "»" } else { "« 折叠导航" };
+                    if ui.small_button(toggle_lbl).clicked() {
+                        self.ui_settings.sidebar_mode = if compact_sidebar {
+                            SidebarMode::Expanded
+                        } else {
+                            SidebarMode::Compact
+                        };
+                    }
                 });
             });
 
-        // Vector Drag-and-Drop Overlay
+        // Main Glass Content Area
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().inner_margin(egui::Margin::same(12.0)))
+            .show(ctx, |ui| match self.active_page {
+                NavPage::Library => pages::library::render_library_page(self, ui, &pal),
+                NavPage::Studio => pages::studio::render_studio_page(self, ui, &pal),
+                NavPage::Compare => pages::compare::render_compare_page(self, ui, &pal),
+                NavPage::Plugins => pages::plugins::render_plugins_page(self, ui, &pal),
+                NavPage::Queue => pages::queue::render_queue_page(self, ui, &pal),
+                NavPage::Settings => pages::settings::render_settings_page(self, ui, &pal),
+            });
+
+        // Drag-and-drop translucent overlay
         let hovered_count = ctx.input(|i| i.raw.hovered_files.len());
         if hovered_count > 0 {
-            widgets::draw_drag_drop_overlay(ctx, hovered_count);
+            widgets::draw_drag_drop_overlay(ctx, &pal, hovered_count);
         }
     }
-}
 
-impl OsuReplayStudioApp {
-    fn render_files_and_beatmap_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "1. 回放与谱面信息 (支持多选拖拽 .osr 队列)", theme::ACCENT_PINK, |ui| {
-            // Mode toggle bar: Single vs Batch Queue
-            ui.horizontal_wrapped(|ui| {
-                if ui.selectable_label(!self.queue_mode, "单文件").clicked() {
-                    self.queue_mode = false;
-                }
-                let q_lbl = format!("批量队列 ({})", self.queue_items.len());
-                if ui.selectable_label(self.queue_mode, q_lbl).clicked() {
-                    self.queue_mode = true;
-                }
-                if ui.button("+ 批量导入 .osr").clicked() {
-                    if let Some(files) = rfd::FileDialog::new()
-                        .add_filter("osu! Replay", &["osr"])
-                        .pick_files()
-                    {
-                        self.queue_mode = true;
-                        self.enqueue_replay_paths(files);
-                    }
-                }
-                if !self.queue_mode
-                    && !self.config.replay_path.trim().is_empty()
-                    && Path::new(&self.config.replay_path).exists()
-                    && ui.button("+ 加入队列").clicked()
-                {
-                    let p = PathBuf::from(&self.config.replay_path);
-                    self.enqueue_replay_paths(vec![p]);
-                }
-            });
-
-            if self.queue_mode {
-                ui.horizontal_wrapped(|ui| {
-                    let can_edit = !self.is_rendering;
-                    if ui.add_enabled(can_edit, egui::Button::new("重置失败")).clicked() {
-                        for item in &mut self.queue_items {
-                            if matches!(item.status, QueueItemStatus::Failed(_)) {
-                                item.status = QueueItemStatus::Pending;
-                            }
-                        }
-                    }
-                    if ui.add_enabled(can_edit, egui::Button::new("清空已完成")).clicked() {
-                        self.queue_items
-                            .retain(|i| !matches!(i.status, QueueItemStatus::Completed));
-                        self.selected_queue_index = None;
-                        self.save_settings();
-                    }
-                    if ui.add_enabled(can_edit, egui::Button::new("清空队列")).clicked() {
-                        self.queue_items.clear();
-                        self.selected_queue_index = None;
-                        self.save_settings();
-                    }
-                    let target_conc = self.effective_target_concurrency();
-                    let status_note = if self.config.render_speed_mode == "turbo" {
-                        format!(
-                            "自适应并发: {target_conc} · {}",
-                            self.sys_resources.short_summary()
-                        )
-                    } else {
-                        "顺序导出 (1) · 共享下方参数".to_string()
-                    };
-                    ui.label(
-                        RichText::new(status_note)
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
-                    )
-                    .on_hover_text(self.sys_resources.tooltip_text());
-                });
-
-                egui::Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .rounding(egui::Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(6.0))
-                    .show(ui, |ui| {
-                        let box_w = ui.available_width();
-                        ui.set_min_width(box_w);
-                        if self.queue_items.is_empty() {
-                            ui.label(
-                                RichText::new("队列为空 — 点击「+ 批量导入 .osr」或一次拖入多个 .osr 文件")
-                                    .size(11.5)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        } else {
-                            let mut move_op: Option<(usize, isize)> = None;
-                            let mut remove_idx: Option<usize> = None;
-                            let can_edit = !self.is_rendering;
-                            let len = self.queue_items.len();
-
-                            egui::ScrollArea::vertical()
-                                .id_salt("queue_items_scroll")
-                                .max_height(132.0)
-                                .show(ui, |ui| {
-                                    for idx in 0..len {
-                                        let item = &self.queue_items[idx];
-                                        let (icon, color) = match &item.status {
-                                            QueueItemStatus::Pending => ("⏳", theme::TEXT_MUTED),
-                                            QueueItemStatus::Rendering => ("▶", theme::ACCENT_CYAN),
-                                            QueueItemStatus::Completed => ("✅", theme::ACCENT_GREEN),
-                                            QueueItemStatus::Failed(_) => ("❌", theme::ACCENT_RED),
-                                        };
-                                        let selected = self.selected_queue_index == Some(idx);
-                                        let row_lbl = match &item.status {
-                                            QueueItemStatus::Rendering if item.current_fps > 0.1 => {
-                                                format!(
-                                                    "{icon} [{:.0}% · {:.0}fps] {}",
-                                                    item.progress_fraction * 100.0,
-                                                    item.current_fps,
-                                                    item.display_name
-                                                )
-                                            }
-                                            _ => format!("{icon} [{}] {}", item.mode_name, item.display_name),
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .add_enabled(can_edit, egui::Button::new("×").small())
-                                                        .clicked()
-                                                    {
-                                                        remove_idx = Some(idx);
-                                                    }
-                                                    if ui
-                                                        .add_enabled(
-                                                            can_edit && idx + 1 < len,
-                                                            egui::Button::new("↓").small(),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        move_op = Some((idx, 1));
-                                                    }
-                                                    if ui
-                                                        .add_enabled(
-                                                            can_edit && idx > 0,
-                                                            egui::Button::new("↑").small(),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        move_op = Some((idx, -1));
-                                                    }
-                                                    let avail = (ui.available_width() - 6.0).max(80.0);
-                                                    ui.with_layout(
-                                                        egui::Layout::left_to_right(egui::Align::Center),
-                                                        |ui| {
-                                                            ui.set_max_width(avail);
-                                                            let display_lbl = if row_lbl.chars().count() > 46 {
-                                                                let s: String = row_lbl.chars().take(45).collect();
-                                                                format!("{s}…")
-                                                            } else {
-                                                                row_lbl
-                                                            };
-                                                            let resp = ui.add_sized(
-                                                                [avail, 20.0],
-                                                                egui::SelectableLabel::new(
-                                                                    selected,
-                                                                    RichText::new(display_lbl)
-                                                                        .size(11.5)
-                                                                        .color(color),
-                                                                ),
-                                                            );
-                                                            if let QueueItemStatus::Failed(ref err) = item.status {
-                                                                resp.clone().on_hover_text(format!("{}\n错误: {err}", item.beatmap_label));
-                                                            } else {
-                                                                resp.clone().on_hover_text(&item.beatmap_label);
-                                                            }
-                                                            if resp.clicked() {
-                                                                self.selected_queue_index = Some(idx);
-                                                                if let Some(ref s) = item.summary {
-                                                                    self.replay_summary = Some(s.clone());
-                                                                }
-                                                            }
-                                                        },
-                                                    );
-                                                },
-                                            );
-                                        });
-                                    }
-                                });
-
-                            if let Some((idx, delta)) = move_op {
-                                let new_idx = (idx as isize + delta) as usize;
-                                self.queue_items.swap(idx, new_idx);
-                                if self.selected_queue_index == Some(idx) {
-                                    self.selected_queue_index = Some(new_idx);
-                                }
-                                self.save_settings();
-                            }
-                            if let Some(idx) = remove_idx {
-                                self.queue_items.remove(idx);
-                                if self.queue_items.is_empty() {
-                                    self.selected_queue_index = None;
-                                } else if self.selected_queue_index.map(|s| s >= self.queue_items.len()).unwrap_or(false) {
-                                    self.selected_queue_index = Some(self.queue_items.len() - 1);
-                                }
-                                self.save_settings();
-                            }
-                        }
-                    });
-                return;
-            }
-
-            ui.horizontal(|ui| {
-                ui.label("回放 (.osr):");
-                let (changed, pick_clicked) = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let pick_clicked = ui.button("选择文件").clicked();
-                        let remaining = (ui.available_width() - 4.0).max(80.0);
-                        let changed = ui
-                            .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.config.replay_path)
-                                        .desired_width(remaining),
-                                )
-                                .lost_focus()
-                            })
-                            .inner;
-                        (changed, pick_clicked)
-                    })
-                    .inner;
-                if pick_clicked {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("osu! Replay", &["osr"])
-                        .pick_file()
-                    {
-                        self.load_replay_path(p.to_string_lossy().to_string());
-                    }
-                }
-                if changed && Path::new(&self.config.replay_path).exists() {
-                    let p = self.config.replay_path.clone();
-                    self.load_replay_path(p);
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("谱面来源:");
-                let prev = self.config.preferred_beatmap_source.clone();
-                egui::ComboBox::from_id_salt("bm_source_combo")
-                    .selected_text(match self.config.preferred_beatmap_source.as_str() {
-                        "lazer" => "优先 osu!lazer (client.realm)",
-                        "stable" => "优先 osu!stable (osu!.db)",
-                        _ => "自动 (lazer + stable)",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.config.preferred_beatmap_source, "auto".into(), "自动 (lazer + stable)");
-                        ui.selectable_value(&mut self.config.preferred_beatmap_source, "lazer".into(), "优先 osu!lazer (client.realm)");
-                        ui.selectable_value(&mut self.config.preferred_beatmap_source, "stable".into(), "优先 osu!stable (osu!.db)");
-                    });
-                if prev != self.config.preferred_beatmap_source && !self.config.replay_path.is_empty() {
-                    let rp = self.config.replay_path.clone();
-                    self.load_replay_path(rp);
-                }
-
-                if ui.button("手动选谱 (.osu/.osz)").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("osu! Beatmap", &["osu", "osz"])
-                        .pick_file()
-                    {
-                        self.config.beatmap_path = Some(p.to_string_lossy().to_string());
-                        if !self.config.replay_path.is_empty() {
-                            let rp = self.config.replay_path.clone();
-                            self.load_replay_path(rp);
-                        }
-                    }
-                }
-                if self.config.beatmap_path.is_some() && ui.button("清除").clicked() {
-                    self.config.beatmap_path = None;
-                    if !self.config.replay_path.is_empty() {
-                        let rp = self.config.replay_path.clone();
-                        self.load_replay_path(rp);
-                    }
-                }
-            });
-
-            // Database detection badges
-            ui.horizontal_wrapped(|ui| {
-                let lazer_ok = self.detected_paths.osu_lazer_data_dir.is_some();
-                let stable_ok = self.detected_paths.osu_stable_dir.is_some();
-                ui.label(
-                    RichText::new(if lazer_ok {
-                        format!("● lazer: {}", self.detected_paths.osu_lazer_data_dir.as_deref().unwrap_or(""))
-                    } else {
-                        "○ lazer: 未检测到".to_string()
-                    })
-                    .size(11.0)
-                    .color(if lazer_ok { theme::ACCENT_GREEN } else { theme::TEXT_MUTED }),
-                );
-                ui.label(
-                    RichText::new(if stable_ok {
-                        format!("● stable: {}", self.detected_paths.osu_stable_dir.as_deref().unwrap_or(""))
-                    } else {
-                        "○ stable: 未检测到".to_string()
-                    })
-                    .size(11.0)
-                    .color(if stable_ok { theme::ACCENT_CYAN } else { theme::TEXT_MUTED }),
-                );
-            });
-
-            // Parsed Replay + Beatmap Details Box
-            if let Some(ref rep) = self.replay_summary {
-                ui.add_space(4.0);
-                egui::Frame::none()
-                    .fill(theme::BG_PANEL)
-                    .rounding(egui::Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(8.0))
-                    .show(ui, |ui| {
-                        let box_w = ui.available_width();
-                        ui.set_min_width(box_w);
-                        ui.horizontal(|ui| {
-                            widgets::draw_mode_icon(ui, rep.mode, 24.0, true);
-                            ui.vertical(|ui| {
-                                if let Some(ref bm) = rep.beatmap {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("{} - {} [{}]", bm.artist, bm.title, bm.version))
-                                                .strong()
-                                                .color(theme::TEXT_PRIMARY),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!(
-                                                "谱师: {} | ★{:.2} | BPM {:.0} | CS {:.1} OD {:.1} HP {:.1} | 时长 {} | 来源: [{}]{}{}",
-                                                bm.creator,
-                                                bm.star_rating,
-                                                bm.bpm,
-                                                bm.cs,
-                                                bm.od,
-                                                bm.hp,
-                                                format_duration_ms(bm.length_ms),
-                                                bm.source,
-                                                if bm.has_video { " | 含视频" } else { "" },
-                                                if bm.has_storyboard { " | 含SB" } else { "" },
-                                            ))
-                                            .size(11.5)
-                                            .color(theme::TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                } else {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("未匹配到谱面 MD5: {}", rep.beatmap_md5))
-                                                .color(theme::ACCENT_AMBER),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-
-                                let mods_str = if rep.mods.is_empty() {
-                                    "NM".to_string()
-                                } else {
-                                    rep.mods.join("+")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!(
-                                            "玩家: {} | 模式: {} | Mod: {} | 评级: {} | 分数: {} | Acc: {:.2}% | Combo: {}x",
-                                            rep.player_name,
-                                            rep.mode_name,
-                                            mods_str,
-                                            rep.grade,
-                                            rep.total_score,
-                                            rep.accuracy,
-                                            rep.max_combo
-                                        ))
-                                        .size(11.5)
-                                        .color(theme::ACCENT_CYAN),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        });
-                    });
-            }
-        });
-    }
-
-    fn render_skin_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "2. 皮肤选择 (.osk / 皮肤文件夹 / lazer & stable 皮肤库)", theme::ACCENT_VIOLET, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("当前皮肤:");
-                let (pick_dir, pick_osk) = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let pick_dir = ui.button("选目录").clicked();
-                        let pick_osk = ui.button("选 .osk").clicked();
-                        let remaining = (ui.available_width() - 4.0).max(80.0);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.config.skin_path)
-                                    .desired_width(remaining),
-                            );
-                        });
-                        (pick_dir, pick_osk)
-                    })
-                    .inner;
-                if pick_osk {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("osu! Skin", &["osk"])
-                        .pick_file()
-                    {
-                        self.config.skin_path = p.to_string_lossy().to_string();
-                    }
-                }
-                if pick_dir {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.config.skin_path = p.to_string_lossy().to_string();
-                    }
-                }
-            });
-
-            if !self.available_skins.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label("快速切换:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.skin_filter)
-                            .hint_text("筛选皮肤名称...")
-                            .desired_width(110.0),
-                    );
-                    let filter_lc = self.skin_filter.to_lowercase();
-                    let selected_skin_label = if self.config.skin_path.eq_ignore_ascii_case("default")
-                        || self.config.skin_path.trim().is_empty()
-                    {
-                        "[默认] osu!lazer 默认皮肤".to_string()
-                    } else if let Some(found) = self
-                        .available_skins
-                        .iter()
-                        .find(|s| s.path_or_id == self.config.skin_path)
-                    {
-                        format!("[{}] {}", found.source, found.name)
-                    } else {
-                        Path::new(&self.config.skin_path)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| self.config.skin_path.clone())
-                    };
-                    egui::ComboBox::from_id_salt("skin_picker_combo")
-                        .width((ui.available_width() - 4.0).max(120.0))
-                        .truncate()
-                        .selected_text(selected_skin_label)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.config.skin_path, "default".to_string(), "[默认] osu!lazer 默认皮肤");
-                            for sk in &self.available_skins {
-                                if !filter_lc.is_empty() && !sk.name.to_lowercase().contains(&filter_lc) {
-                                    continue;
-                                }
-                                let lbl = format!("[{}] {}", sk.source, sk.name);
-                                ui.selectable_value(&mut self.config.skin_path, sk.path_or_id.clone(), lbl);
-                            }
-                        });
-                });
-            }
-
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.config.use_beatmap_skins, "允许谱面自带皮肤");
-                ui.checkbox(&mut self.config.use_beatmap_colours, "使用谱面连击色");
-            });
-        });
-    }
-
-    fn render_output_and_video_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "3. 输出文件、路径与视频编码", theme::ACCENT_CYAN, |ui| {
-            let mut dir_changed = false;
-            ui.horizontal(|ui| {
-                ui.label("输出目录:");
-                let (changed, browse_clicked) = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let browse_clicked = ui.button("浏览目录").clicked();
-                        let remaining = (ui.available_width() - 4.0).max(80.0);
-                        let changed = ui
-                            .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.custom_output_dir)
-                                        .desired_width(remaining),
-                                )
-                                .changed()
-                            })
-                            .inner;
-                        (changed, browse_clicked)
-                    })
-                    .inner;
-                dir_changed |= changed;
-                if browse_clicked {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.custom_output_dir = p.to_string_lossy().to_string();
-                        dir_changed = true;
-                    }
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("文件名称:");
-                let (name_changed, ext_changed, save_as_clicked) = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let save_as_clicked = ui.button("另存为...").clicked();
-                        let prev_ext = self.output_ext.clone();
-                        egui::ComboBox::from_id_salt("ext_combo")
-                            .width(66.0)
-                            .selected_text(format!(".{}", self.output_ext))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.output_ext, "mp4".into(), ".mp4");
-                                ui.selectable_value(&mut self.output_ext, "mkv".into(), ".mkv");
-                                ui.selectable_value(&mut self.output_ext, "webm".into(), ".webm");
-                            });
-                        let ext_changed = prev_ext != self.output_ext;
-                        let remaining = (ui.available_width() - 4.0).max(80.0);
-                        let name_changed = ui
-                            .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.custom_output_filename)
-                                        .desired_width(remaining),
-                                )
-                                .changed()
-                            })
-                            .inner;
-                        (name_changed, ext_changed, save_as_clicked)
-                    })
-                    .inner;
-                dir_changed |= name_changed;
-                if ext_changed {
-                    if self.output_ext == "webm" && self.config.video_codec != "libvpx-vp9" {
-                        self.config.video_codec = "libvpx-vp9".into();
-                    } else if self.output_ext != "webm" && self.config.video_codec == "libvpx-vp9" {
-                        self.config.video_codec = "libx264".into();
-                    }
-                    dir_changed = true;
-                }
-                if save_as_clicked {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Video", &["mp4", "mkv", "webm"])
-                        .set_file_name(format!("{}.{}", self.custom_output_filename, self.output_ext))
-                        .save_file()
-                    {
-                        if let Some(parent) = p.parent() {
-                            self.custom_output_dir = parent.to_string_lossy().to_string();
-                        }
-                        if let Some(stem) = p.file_stem() {
-                            self.custom_output_filename = stem.to_string_lossy().to_string();
-                        }
-                        if let Some(ext) = p.extension() {
-                            self.output_ext = ext.to_string_lossy().to_lowercase();
-                        }
-                        dir_changed = true;
-                    }
-                }
-            });
-
-            if dir_changed {
-                self.sync_output_path();
-            }
-
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("完整输出路径: {}", self.config.output_path))
-                        .size(11.0)
-                        .color(theme::TEXT_MUTED),
-                )
-                .truncate(),
-            )
-            .on_hover_text(&self.config.output_path);
-
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("分辨率:");
-                if ui.selectable_label(self.config.width == 1280 && self.config.height == 720, "720p").clicked() {
-                    self.config.width = 1280;
-                    self.config.height = 720;
-                }
-                if ui.selectable_label(self.config.width == 1920 && self.config.height == 1080, "1080p").clicked() {
-                    self.config.width = 1920;
-                    self.config.height = 1080;
-                }
-                if ui.selectable_label(self.config.width == 2560 && self.config.height == 1440, "1440p").clicked() {
-                    self.config.width = 2560;
-                    self.config.height = 1440;
-                }
-                ui.add(egui::DragValue::new(&mut self.config.width).range(640..=3840).prefix("W:"));
-                ui.add(egui::DragValue::new(&mut self.config.height).range(360..=2160).prefix("H:"));
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("帧率:");
-                for f in [30_u32, 60, 120] {
-                    if ui.selectable_label(self.config.fps == f, format!("{f} fps")).clicked() {
-                        self.config.fps = f;
-                    }
-                }
-                ui.label("编码器:");
-                let prev_codec = self.config.video_codec.clone();
-                egui::ComboBox::from_id_salt("codec_combo")
-                    .width(115.0)
-                    .truncate()
-                    .selected_text(&self.config.video_codec)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.config.video_codec, "libx264".into(), "libx264 (CPU 兼容性最佳)");
-                        ui.selectable_value(&mut self.config.video_codec, "h264_nvenc".into(), "h264_nvenc (NVIDIA 硬件加速)");
-                        ui.selectable_value(&mut self.config.video_codec, "libx265".into(), "libx265 (HEVC 高压缩)");
-                        ui.selectable_value(&mut self.config.video_codec, "libvpx-vp9".into(), "libvpx-vp9 (WebM)");
-                    });
-                if prev_codec != self.config.video_codec {
-                    if self.config.video_codec == "libvpx-vp9" && self.output_ext != "webm" {
-                        self.output_ext = "webm".into();
-                        self.sync_output_path();
-                    } else if self.config.video_codec != "libvpx-vp9" && self.output_ext == "webm" {
-                        self.output_ext = "mp4".into();
-                        self.sync_output_path();
-                    }
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("性能档位:");
-                if ui
-                    .selectable_label(self.config.render_speed_mode == "turbo", "⚡ 急速")
-                    .on_hover_text("允许调用 GPU 硬件编码或 CPU 全核多线程 + 异步管道加速渲染")
-                    .clicked()
-                {
-                    self.config.render_speed_mode = "turbo".into();
-                }
-                if ui
-                    .selectable_label(self.config.render_speed_mode == "balanced", "⚖ 均衡")
-                    .on_hover_text("默认均衡速度与资源占用")
-                    .clicked()
-                {
-                    self.config.render_speed_mode = "balanced".into();
-                }
-                if ui
-                    .selectable_label(self.config.render_speed_mode == "low", "🍃 低速")
-                    .on_hover_text("低优先级(BelowNormal) + 限制线程 + 帧间休眠，尽量少占用 CPU/GPU")
-                    .clicked()
-                {
-                    self.config.render_speed_mode = "low".into();
-                }
-
-                if self.config.render_speed_mode == "turbo" {
-                    ui.separator();
-                    ui.selectable_value(&mut self.config.turbo_backend, "gpu".into(), "GPU 硬件")
-                        .on_hover_text("优先使用 NVENC / QSV / AMF 硬件编码器（失败自动回退 CPU 多核）");
-                    ui.selectable_value(&mut self.config.turbo_backend, "cpu_multi".into(), "CPU 多核")
-                        .on_hover_text("使用 FFmpeg 多核多线程加速编码（并发时自动均分线程）");
-                    let auto_n = compute_recommended_concurrency(
-                        &self.sys_resources,
-                        self.config.width,
-                        self.config.height,
-                        &self.config.turbo_backend,
-                    );
-                    let conc_text = if self.config.turbo_max_concurrent == 0 {
-                        format!("自适应({auto_n})")
-                    } else {
-                        format!("并发 {}", self.config.turbo_max_concurrent)
-                    };
-                    egui::ComboBox::from_id_salt("turbo_conc_combo")
-                        .width(84.0)
-                        .selected_text(conc_text)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.config.turbo_max_concurrent,
-                                0,
-                                format!("自适应 (推荐 {auto_n})"),
-                            );
-                            for n in [1_u32, 2, 3, 4, 5, 6, 8] {
-                                ui.selectable_value(
-                                    &mut self.config.turbo_max_concurrent,
-                                    n,
-                                    format!("并发上限 {n}"),
-                                );
-                            }
-                        })
-                        .response
-                        .on_hover_text(self.sys_resources.tooltip_text());
-                } else if self.config.render_speed_mode == "low" {
-                    ui.label(
-                        RichText::new("(低优先 / 限线程 / 降载)")
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label("画质 CRF:");
-                ui.scope(|ui| {
-                    ui.spacing_mut().slider_width = 108.0;
-                    ui.add(egui::Slider::new(&mut self.config.crf, 10..=30));
-                });
-                ui.label("音频质量:");
-                let audio_label = match self.config.audio_bitrate.as_str() {
-                    "original" => "原曲直出/无损",
-                    "flac" => "无损 FLAC",
-                    "pcm" => "无损 PCM/ALAC",
-                    "512k" => "512k AAC",
-                    "320k" => "320k AAC",
-                    "256k" => "256k",
-                    "192k" => "192k",
-                    other => other,
-                };
-                egui::ComboBox::from_id_salt("abr_combo")
-                    .width(124.0)
-                    .truncate()
-                    .selected_text(audio_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.config.audio_bitrate, "original".into(), "原曲直出/无损");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "flac".into(), "无损 FLAC (24-bit)");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "pcm".into(), "无损 PCM/ALAC (24-bit)");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "512k".into(), "512k AAC");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "320k".into(), "320k AAC");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "256k".into(), "256k");
-                        ui.selectable_value(&mut self.config.audio_bitrate, "192k".into(), "192k");
-                    })
-                    .response
-                    .on_hover_text("选择「原曲直出/无损」在 1.0x 原速且无 Key 音/音量改动时直接零重编码复制原曲音轨；需要混音或变速时自动升级为 24-bit 无损 FLAC。\n注：WebM 容器最高自动使用 Opus 256k。");
-            });
-        });
-    }
-
-    fn render_gameplay_and_bg_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "4. 游戏画面、Mania 下落速度与背景板暗度", theme::ACCENT_GREEN, |ui| {
-            let is_mania = self.replay_summary.as_ref().map(|r| r.mode == 3).unwrap_or(true);
-
-            ui.horizontal(|ui| {
-                ui.add_sized([132.0, 18.0], egui::Label::new("背景板暗度 (图片/视频):"));
-                let mut dim_pct = (self.config.background_dim * 100.0).round();
-                if ui.add(egui::Slider::new(&mut dim_pct, 0.0..=100.0).suffix("%")).changed() {
-                    self.config.background_dim = dim_pct / 100.0;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.add_sized([132.0, 18.0], egui::Label::new("背景模糊度:"));
-                let mut blur_pct = (self.config.background_blur * 100.0).round();
-                if ui.add(egui::Slider::new(&mut blur_pct, 0.0..=100.0).suffix("%")).changed() {
-                    self.config.background_blur = blur_pct / 100.0;
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.config.show_storyboard_and_video, "启用背景视频 / Storyboard");
-                ui.checkbox(&mut self.config.lighten_during_breaks, "休息段提亮背景");
-            });
-
-            ui.separator();
-
-            ui.horizontal_wrapped(|ui| {
-                ui.add_sized(
-                    [132.0, 18.0],
-                    egui::Label::new(RichText::new("Mania 下落速度:").strong().color(theme::ACCENT_CYAN)),
-                );
-                ui.add(egui::Slider::new(&mut self.config.mania_scroll_speed, 1.0..=40.0).step_by(0.5));
-                egui::ComboBox::from_id_salt("scroll_dir_combo")
-                    .width(82.0)
-                    .selected_text(if self.config.mania_scroll_direction == "Up" { "上落 Up" } else { "下落 Down" })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.config.mania_scroll_direction, "Down".into(), "下落 Down");
-                        ui.selectable_value(&mut self.config.mania_scroll_direction, "Up".into(), "上落 Up");
-                    });
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.config.show_hud, "显示 HUD");
-                ui.checkbox(&mut self.config.show_key_overlay, "显示按键统计");
-                ui.checkbox(&mut self.config.show_leaderboard, "显示左侧排行")
-                    .on_hover_text("自动读取本地 osu!lazer (client.realm) 与 osu!stable (scores.db) 成绩并缓存玩家头像");
-                ui.checkbox(&mut self.config.auto_skip_intro, "自动跳过前奏");
-            });
-
-            ui.add_space(2.0);
-            widgets::draw_dim_preview(
-                ui,
-                self.config.background_dim,
-                self.config.show_storyboard_and_video,
-                is_mania,
-                self.config.mania_scroll_speed,
-            );
-        });
-    }
-
-    fn render_audio_keysound_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "5. 音频与 Key 音调节", theme::ACCENT_AMBER, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized([132.0, 18.0], egui::Label::new("总音量 (Master):"));
-                let mut v = (self.config.master_volume * 100.0).round();
-                if ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%")).changed() {
-                    self.config.master_volume = v / 100.0;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.add_sized([132.0, 18.0], egui::Label::new("音乐音量 (Music):"));
-                let mut v = (self.config.music_volume * 100.0).round();
-                if ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%")).changed() {
-                    self.config.music_volume = v / 100.0;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [132.0, 18.0],
-                    egui::Label::new(RichText::new("Key音 / 打击音量:").strong().color(theme::ACCENT_AMBER)),
-                );
-                let mut v = (self.config.keysound_volume * 100.0).round();
-                if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix("%")).changed() {
-                    self.config.keysound_volume = v / 100.0;
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.config.use_beatmap_hitsounds, "启用谱面 Key 音 / 自定义音效");
-                ui.label("音频偏移:");
-                ui.add(egui::DragValue::new(&mut self.config.audio_offset_ms).range(-200.0..=200.0).suffix(" ms"));
-            });
-        });
-    }
-
-    fn render_results_and_preview_card(&mut self, ui: &mut egui::Ui) {
-        widgets::vector_card(ui, "6. 结算画面（带皮肤）与实时渲染预览", theme::ACCENT_PINK, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.config.show_results_screen, "显示结算画面");
-                ui.checkbox(&mut self.config.use_skinned_results_v2, "使用带皮肤结算画面 (Results V2)");
-            });
-
-            if self.config.show_results_screen {
-                ui.horizontal(|ui| {
-                    ui.add_sized([132.0, 18.0], egui::Label::new("结算画面停留时长:"));
-                    ui.add(egui::Slider::new(&mut self.config.results_duration_seconds, 2.0..=15.0).suffix(" 秒"));
-                });
-            }
-
-            ui.separator();
-
-            if let Some(ref tex) = self.preview_texture {
-                let avail_w = ui.available_width();
-                let aspect = tex.size()[0] as f32 / tex.size()[1].max(1) as f32;
-                let draw_w = avail_w.min(480.0);
-                let draw_h = (draw_w / aspect).min(200.0);
-                ui.image((tex.id(), egui::vec2(draw_h * aspect, draw_h)));
-            } else {
-                ui.label(
-                    RichText::new("渲染开始后此处将显示 osu!lazer 实时画面预览...")
-                        .size(11.5)
-                        .color(theme::TEXT_MUTED),
-                );
-            }
-
-            ui.add_space(2.0);
-            egui::CollapsingHeader::new("渲染日志")
-                .default_open(true)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("log_scroll")
-                        .max_height(88.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for line in &self.logs {
-                                ui.label(RichText::new(line).size(11.0).color(theme::TEXT_MUTED));
-                            }
-                        });
-                });
-        });
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_settings_inner(true);
+        for w in &self.active_workers {
+            w.job.cancel();
+        }
     }
 }

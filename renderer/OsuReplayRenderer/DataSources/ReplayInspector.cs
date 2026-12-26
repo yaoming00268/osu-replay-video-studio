@@ -230,11 +230,12 @@ public static class ReplayInspector
         return Math.Round(acc * 100.0, 2);
     }
 
-    private static string[] DecodeLegacyModAcronyms(int m)
+    public static string[] DecodeLegacyModAcronyms(int m)
     {
         var list = new List<string>();
         if ((m & (1 << 0)) != 0) list.Add("NF");
         if ((m & (1 << 1)) != 0) list.Add("EZ");
+        if ((m & (1 << 2)) != 0) list.Add("TD");
         if ((m & (1 << 3)) != 0) list.Add("HD");
         if ((m & (1 << 4)) != 0) list.Add("HR");
         if ((m & (1 << 5)) != 0) list.Add("SD");
@@ -243,9 +244,23 @@ public static class ReplayInspector
         if ((m & (1 << 7)) != 0) list.Add("RX");
         if ((m & (1 << 8)) != 0) list.Add("HT");
         if ((m & (1 << 10)) != 0) list.Add("FL");
+        if ((m & (1 << 11)) != 0) list.Add("AT");
+        if ((m & (1 << 12)) != 0) list.Add("SO");
+        if ((m & (1 << 13)) != 0) list.Add("AP");
         if ((m & (1 << 14)) != 0) list.Add("PF");
+        if ((m & (1 << 15)) != 0) list.Add("4K");
+        if ((m & (1 << 16)) != 0) list.Add("5K");
+        if ((m & (1 << 17)) != 0) list.Add("6K");
+        if ((m & (1 << 18)) != 0) list.Add("7K");
+        if ((m & (1 << 19)) != 0) list.Add("8K");
         if ((m & (1 << 20)) != 0) list.Add("FI");
         if ((m & (1 << 21)) != 0) list.Add("RD");
+        if ((m & (1 << 24)) != 0) list.Add("9K");
+        if ((m & (1 << 25)) != 0) list.Add("CO");
+        if ((m & (1 << 26)) != 0) list.Add("1K");
+        if ((m & (1 << 27)) != 0) list.Add("3K");
+        if ((m & (1 << 28)) != 0) list.Add("2K");
+        if ((m & (1 << 29)) != 0) list.Add("V2");
         if ((m & (1 << 30)) != 0) list.Add("MR");
         return list.ToArray();
     }

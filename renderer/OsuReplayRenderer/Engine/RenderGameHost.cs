@@ -95,6 +95,7 @@ public sealed class RenderGameHost : DesktopGameHost
     private double currentAudioTimeMs;
     private bool ffmpegStarted;
     private bool exitRequested;
+    private bool clampGuardChecked;
     private double? prevGameplayClockTimeMs;
     private double maxGameplayDeltaErrorMs;
     private int measuredGameplayFrames;
@@ -115,6 +116,9 @@ public sealed class RenderGameHost : DesktopGameHost
         this.config = config;
         this.ffmpeg = ffmpeg;
         this.audioEngine = audioEngine;
+        var (normW, normH) = ResolutionBounds.NormalizeOutputSize(config.Width, config.Height);
+        config.Width = normW;
+        config.Height = normH;
         frameDurationMs = 1000.0 / Math.Max(1, config.Fps);
         // Sub-step gameplay simulation at <= 2.0ms (>= 500Hz) per tick so replay keypresses & hitsounds
         // never quantize to 16.7ms/33.3ms video frames (critical for mania DT/OD accuracy & 30fps renders).
@@ -207,6 +211,7 @@ public sealed class RenderGameHost : DesktopGameHost
     {
         base.SetupForRun();
         SuppressWindowShow(Window);
+        RunClampGuardIfNeeded();
         if (isLowMode)
         {
             try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
@@ -276,6 +281,8 @@ public sealed class RenderGameHost : DesktopGameHost
             }
             ffmpeg.StartVideoPass();
             ffmpegStarted = true;
+            clampGuardChecked = false;
+            RunClampGuardIfNeeded();
             renderWallWatch.Start();
             framePixelBuffer = new byte[config.Width * config.Height * 4];
         }
@@ -385,7 +392,28 @@ public sealed class RenderGameHost : DesktopGameHost
 
         if (img.Width != config.Width || img.Height != config.Height)
         {
-            img.Mutate(x => x.Resize(config.Width, config.Height));
+            double targetAspect = (double)config.Width / config.Height;
+            double actualAspect = (double)img.Width / Math.Max(1, img.Height);
+            if (Math.Abs(actualAspect - targetAspect) > ResolutionBounds.AspectMismatchTolerance)
+            {
+                // Center-crop to exact target aspect ratio before scaling so output never stretches
+                int cropW = img.Width;
+                int cropH = (int)Math.Round(cropW / targetAspect);
+                if (cropH > img.Height)
+                {
+                    cropH = img.Height;
+                    cropW = (int)Math.Round(cropH * targetAspect);
+                }
+                int cropX = Math.Max(0, (img.Width - cropW) / 2);
+                int cropY = Math.Max(0, (img.Height - cropH) / 2);
+                img.Mutate(x => x
+                    .Crop(new SixLabors.ImageSharp.Rectangle(cropX, cropY, Math.Max(2, cropW), Math.Max(2, cropH)))
+                    .Resize(config.Width, config.Height));
+            }
+            else
+            {
+                img.Mutate(x => x.Resize(config.Width, config.Height));
+            }
         }
 
         img.CopyPixelDataTo(framePixelBuffer);
@@ -447,6 +475,47 @@ public sealed class RenderGameHost : DesktopGameHost
         }
 
         return false;
+    }
+
+    private void RunClampGuardIfNeeded()
+    {
+        if (clampGuardChecked || Window == null)
+            return;
+
+        clampGuardChecked = true;
+        IntPtr hwnd = IntPtr.Zero;
+        try
+        {
+            object? rawHandle = SdlWindowHandleProp?.GetValue(Window)
+                ?? Window.GetType().GetProperty("WindowHandle", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(Window);
+            if (rawHandle is IntPtr ptr)
+                hwnd = ptr;
+        }
+        catch { }
+
+        var guard = RenderGameHostClampGuard.EnsureSizeAndAspect(
+            hwnd,
+            config.Width,
+            config.Height,
+            Window.ClientSize,
+            msg => IpcReporter.Status("window", msg));
+
+        if (guard.AppliedAspectFitFallback)
+        {
+            try
+            {
+                var prop = Window.GetType().GetProperty("ClientSize", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (prop?.CanWrite == true)
+                    prop.SetValue(Window, new System.Drawing.Size(guard.EffectiveRenderWidth, guard.EffectiveRenderHeight));
+                else
+                {
+                    var resizeMethod = Window.GetType().GetMethod("Resize", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(System.Drawing.Size) }, null);
+                    resizeMethod?.Invoke(Window, new object[] { new System.Drawing.Size(guard.EffectiveRenderWidth, guard.EffectiveRenderHeight) });
+                }
+            }
+            catch { }
+        }
+        RenderGameHostClampGuard.EnforceHiddenWindow(hwnd);
     }
 
     private void RequestCleanExit()

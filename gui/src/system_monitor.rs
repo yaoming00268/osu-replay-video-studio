@@ -253,6 +253,7 @@ impl SystemMonitorHandle {
         }
     }
 
+    #[allow(dead_code)]
     pub fn force_refresh(&mut self) {
         self.last_refresh_trigger = Instant::now();
         if let Ok(mut w) = self.wake.lock() {

@@ -1,0 +1,305 @@
+use egui::{RichText, ScrollArea, Ui};
+
+use crate::app::OsuReplayStudioApp;
+use crate::models::TosuOverlayConfig;
+use crate::ui::{
+    theme::{self, GlassPalette},
+    widgets,
+};
+
+const TOSU_THEMES: [(&str, &str); 7] = [
+    ("argon_lazer", "Lazer Argon 竞技风 (默认推荐)"),
+    ("acrylic_pill", "社区圆润毛玻璃 (Acrylic Pill)"),
+    ("tosu_minimal", "透明悬浮极简 (Streamer Minimal)"),
+    ("stream_dock", "主播紧凑信息条 (Stream Dock)"),
+    ("sakura_glass", "樱雾柔粉 (Sakura Glass)"),
+    ("neon_cyber", "赛博霓虹 (Neon Cyber)"),
+    ("clean_light", "晴空浅色 (Clean Light)"),
+];
+
+const WIDGET_NAMES: [&str; 5] = [
+    "段位与难度",
+    "UR 误差条",
+    "实时 PP 判定",
+    "难度密度曲线",
+    "KPS 按键速率",
+];
+
+pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
+    let vw = app.config.width;
+    let vh = app.config.height;
+    let selected_widget = &mut app.selected_tosu_widget;
+
+    let tosu = app
+        .config
+        .tosu_overlay
+        .get_or_insert_with(TosuOverlayConfig::default);
+
+    let avail_w = ui.available_width();
+    let is_wide = avail_w >= 980.0;
+
+    ScrollArea::vertical()
+        .id_salt("plugins_page_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Top Master & Interactive Drag-and-Drop Canvas Card
+            widgets::glass_card(
+                ui,
+                pal,
+                "Tosu 风格实时渲染插件引擎 (社区主题 · 直接拖拽定位 · 视频比例自适应)",
+                theme::ACCENT_VIOLET,
+                |ui| {
+                    let draw_master_controls = |ui: &mut Ui, tosu: &mut TosuOverlayConfig| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut tosu.enabled,
+                                RichText::new("启用 Tosu 插件渲染叠加").strong().size(14.5),
+                            );
+                            if ui.small_button("恢复默认").clicked() {
+                                let was_enabled = tosu.enabled;
+                                *tosu = TosuOverlayConfig {
+                                    enabled: was_enabled,
+                                    ..Default::default()
+                                };
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("快速自适应预设:");
+                            if ui.small_button("默认均衡").clicked() {
+                                tosu.use_normalized_positions = true;
+                                tosu.dan_norm_x = 0.11; tosu.dan_norm_y = 0.11;
+                                tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.94;
+                                tosu.pp_norm_x = 0.89; tosu.pp_norm_y = 0.84;
+                                tosu.strain_norm_x = 0.11; tosu.strain_norm_y = 0.87;
+                                tosu.kps_norm_x = 0.91; tosu.kps_norm_y = 0.16;
+                            }
+                            if ui.small_button("竖屏 9:16 适配").clicked() {
+                                tosu.use_normalized_positions = true;
+                                tosu.dan_norm_x = 0.50; tosu.dan_norm_y = 0.08;
+                                tosu.kps_norm_x = 0.50; tosu.kps_norm_y = 0.15;
+                                tosu.strain_norm_x = 0.50; tosu.strain_norm_y = 0.78;
+                                tosu.pp_norm_x = 0.50; tosu.pp_norm_y = 0.86;
+                                tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.94;
+                            }
+                            if ui.small_button("Mania 左右对称").clicked() {
+                                tosu.use_normalized_positions = true;
+                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.12;
+                                tosu.strain_norm_x = 0.12; tosu.strain_norm_y = 0.86;
+                                tosu.kps_norm_x = 0.88; tosu.kps_norm_y = 0.12;
+                                tosu.pp_norm_x = 0.88; tosu.pp_norm_y = 0.86;
+                                tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.94;
+                            }
+                            if ui.small_button("底栏极简").clicked() {
+                                tosu.use_normalized_positions = true;
+                                tosu.strain_norm_x = 0.16; tosu.strain_norm_y = 0.93;
+                                tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.93;
+                                tosu.pp_norm_x = 0.84; tosu.pp_norm_y = 0.93;
+                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.09;
+                                tosu.kps_norm_x = 0.90; tosu.kps_norm_y = 0.09;
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("社区风格主题:");
+                            let cur = TOSU_THEMES
+                                .iter()
+                                .find(|(k, _)| *k == tosu.theme)
+                                .map(|(_, l)| *l)
+                                .unwrap_or("Lazer Argon 竞技风 (默认推荐)");
+                            egui::ComboBox::from_id_salt("tosu_theme_combo")
+                                .selected_text(cur)
+                                .width(230.0)
+                                .show_ui(ui, |ui| {
+                                    for (k, l) in TOSU_THEMES {
+                                        ui.selectable_value(&mut tosu.theme, k.to_string(), l);
+                                    }
+                                });
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("全局缩放:");
+                            ui.add(egui::Slider::new(&mut tosu.scale, 0.55..=1.6).fixed_decimals(2).suffix("x"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("整体不透明度:");
+                            let mut op_pct = (tosu.opacity * 100.0).round();
+                            if ui.add(egui::Slider::new(&mut op_pct, 20.0..=100.0).suffix("%")).changed() {
+                                tosu.opacity = op_pct / 100.0;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("卡片背景透明:");
+                            let mut bg_pct = (tosu.card_bg_opacity * 100.0).round();
+                            if ui.add(egui::Slider::new(&mut bg_pct, 0.0..=100.0).suffix("%")).changed() {
+                                tosu.card_bg_opacity = bg_pct / 100.0;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("边框不透明度:");
+                            let mut bd_pct = (tosu.border_opacity * 100.0).round();
+                            if ui.add(egui::Slider::new(&mut bd_pct, 0.0..=100.0).suffix("%")).changed() {
+                                tosu.border_opacity = bd_pct / 100.0;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("卡片圆角半径:");
+                            ui.add(egui::Slider::new(&mut tosu.corner_radius, 0.0..=24.0).fixed_decimals(0).suffix("px"));
+                        });
+                        ui.checkbox(&mut tosu.use_normalized_positions, "按视频比例自适应定位 (切换 16:9 / 9:16 / 4:3 自动保持相对位置)");
+
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new("操作提示：在右侧画布中直接拖拽任意组件即可调整位置（自动磁吸对齐；按住 Shift 自由微调）。")
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    };
+
+                    if is_wide {
+                        let ctrl_w = (avail_w - 570.0).max(300.0);
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ctrl_w, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| draw_master_controls(ui, tosu),
+                            );
+                            ui.add_space(14.0);
+                            ui.vertical(|ui| {
+                                let sel_lbl = WIDGET_NAMES.get(*selected_widget).copied().unwrap_or("段位与难度");
+                                ui.label(
+                                    RichText::new(format!("交互式拖拽布局预览 · 当前选中: {sel_lbl}"))
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                                widgets::draw_tosu_layout_preview(ui, pal, tosu, vw, vh, selected_widget);
+                            });
+                        });
+                    } else {
+                        draw_master_controls(ui, tosu);
+                        ui.add_space(8.0);
+                        widgets::draw_tosu_layout_preview(ui, pal, tosu, vw, vh, selected_widget);
+                    }
+                },
+            );
+
+            ui.add_space(8.0);
+
+            // Individual Plugin Cards (2-column adaptive grid)
+            let render_col_a = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
+                widgets::glass_card(ui, pal, "1. 谱面段位与难度面板 (Dan & Difficulty)", theme::ACCENT_PINK, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut tosu.show_dan_difficulty, "显示段位/星级/BPM/NPS/四维面板");
+                        if ui.small_button("选中定位").clicked() { *sel = 0; }
+                    });
+                    render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity);
+                    ui.horizontal(|ui| {
+                        ui.label("自定义段位文字:");
+                        let mut custom = tosu.custom_dan_label.clone().unwrap_or_default();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut custom)
+                                    .hint_text("留空=自动识别 (如 10th Dan / Beta)")
+                                    .desired_width(210.0),
+                            )
+                            .changed()
+                        {
+                            tosu.custom_dan_label = if custom.trim().is_empty() { None } else { Some(custom) };
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                widgets::glass_card(ui, pal, "2. UR 与击打误差监控 (UR & Hit Error Bar)", theme::ACCENT_CYAN, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut tosu.show_ur_overlay, "显示实时 UR / cvUR / 平均延迟");
+                        ui.checkbox(&mut tosu.show_hit_error_bar, "显示彩色误差条");
+                        if ui.small_button("选中定位").clicked() { *sel = 1; }
+                    });
+                    render_norm_controls(ui, "ur", &mut tosu.ur_norm_x, &mut tosu.ur_norm_y, &mut tosu.ur_opacity);
+                });
+
+                ui.add_space(8.0);
+
+                widgets::glass_card(ui, pal, "5. 实时按键速率 (KPS Monitor)", theme::ACCENT_AMBER, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut tosu.show_kps_counter, "显示实时 KPS / 峰值 / 总击打数");
+                        if ui.small_button("选中定位").clicked() { *sel = 4; }
+                    });
+                    render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity);
+                });
+            };
+
+            let render_col_b = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
+                widgets::glass_card(ui, pal, "3. 实时 PP 与判定统计 (Live PP & Hit Counter)", theme::ACCENT_GREEN, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut tosu.show_pp_counter, "显示实时 PP / FC PP");
+                        ui.checkbox(&mut tosu.show_hit_counts, "显示分色判定计数");
+                        if ui.small_button("选中定位").clicked() { *sel = 2; }
+                    });
+                    render_norm_controls(ui, "pp", &mut tosu.pp_norm_x, &mut tosu.pp_norm_y, &mut tosu.pp_opacity);
+                });
+
+                ui.add_space(8.0);
+
+                widgets::glass_card(ui, pal, "4. 实时难度密度曲线 (Strain / Density Graph)", theme::ACCENT_VIOLET, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut tosu.show_strain_graph, "显示全曲密度分布与播放指针");
+                        if ui.small_button("选中定位").clicked() { *sel = 3; }
+                    });
+                    render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity);
+                });
+            };
+
+            if is_wide {
+                let col_w = (avail_w - 10.0) * 0.5;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| render_col_a(ui, tosu, selected_widget),
+                    );
+                    ui.add_space(10.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| render_col_b(ui, tosu, selected_widget),
+                    );
+                });
+            } else {
+                render_col_a(ui, tosu, selected_widget);
+                ui.add_space(8.0);
+                render_col_b(ui, tosu, selected_widget);
+            }
+        });
+}
+
+fn render_norm_controls(
+    ui: &mut Ui,
+    _id: &str,
+    nx: &mut f32,
+    ny: &mut f32,
+    op: &mut f64,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("X%:");
+        let mut x_pct = (*nx * 100.0).clamp(0.0, 100.0);
+        if ui.add(egui::DragValue::new(&mut x_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
+            *nx = x_pct / 100.0;
+        }
+        ui.label("Y%:");
+        let mut y_pct = (*ny * 100.0).clamp(0.0, 100.0);
+        if ui.add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
+            *ny = y_pct / 100.0;
+        }
+        ui.label("独立透明:");
+        let mut op_pct = (*op * 100.0).round().clamp(15.0, 100.0);
+        if ui.add(egui::Slider::new(&mut op_pct, 15.0..=100.0).suffix("%")).changed() {
+            *op = op_pct / 100.0;
+        }
+    });
+}

@@ -208,6 +208,61 @@ public static class Program
                         return 0;
                     }
 
+                case "load-library":
+                    {
+                        string source = (GetArgValue(args, "--source") ?? "lazer").Trim().ToLowerInvariant();
+                        string? outPath = GetArgValue(args, "--out");
+                        string? explicitStable = GetArgValue(args, "--stable-dir");
+                        string? explicitLazer = GetArgValue(args, "--lazer-data");
+                        string? effectiveStable = !string.IsNullOrWhiteSpace(explicitStable) ? explicitStable : stableDir;
+                        string? effectiveLazer = !string.IsNullOrWhiteSpace(explicitLazer) ? explicitLazer : lazerData;
+
+                        LibrarySnapshot snap = source == "stable"
+                            ? (string.IsNullOrEmpty(effectiveStable)
+                                ? new LibrarySnapshot { Source = "stable" }
+                                : OsuStableDatabase.LoadFullLibrary(effectiveStable))
+                            : (string.IsNullOrEmpty(effectiveLazer)
+                                ? new LibrarySnapshot { Source = "lazer" }
+                                : OsuLazerDatabase.LoadFullLibrary(effectiveLazer));
+
+                        if (!string.IsNullOrWhiteSpace(outPath))
+                        {
+                            string fullOut = Path.GetFullPath(outPath);
+                            string? dir = Path.GetDirectoryName(fullOut);
+                            if (!string.IsNullOrEmpty(dir))
+                                Directory.CreateDirectory(dir);
+                            File.WriteAllText(fullOut, JsonSerializer.Serialize(snap));
+                            IpcReporter.Emit(new
+                            {
+                                type = "library_loaded",
+                                source = snap.Source,
+                                out_path = fullOut,
+                                beatmaps = snap.Beatmaps.Count,
+                                scores = snap.Scores.Count,
+                                collections = snap.Collections.Count
+                            });
+                        }
+                        else
+                        {
+                            IpcReporter.Emit(new { type = "library", data = snap });
+                        }
+                        return 0;
+                    }
+
+                case "render-compare":
+                    {
+                        string configPath = GetArgValue(args, "--config") ?? (args.Length > 1 ? args[1] : string.Empty);
+                        if (!File.Exists(configPath))
+                        {
+                            IpcReporter.Error($"Compare config JSON not found: {configPath}");
+                            return 2;
+                        }
+                        string json = File.ReadAllText(configPath);
+                        var cmpCfg = JsonSerializer.Deserialize<CompareRenderConfig>(json)
+                            ?? throw new InvalidDataException("Invalid CompareRenderConfig JSON.");
+                        return CompareRenderOrchestrator.Execute(cmpCfg, ResolvedOsuLazerBinDir);
+                    }
+
                 case "render":
                     {
                         string configPath = GetArgValue(args, "--config") ?? (args.Length > 1 ? args[1] : string.Empty);
@@ -257,12 +312,20 @@ public static class Program
         IpcReporter.Status("init", "Reading replay & resolving beatmap from osu!lazer / osu!stable...");
         var rawHeader = ReplayInspector.ReadRawHeader(config.ReplayPath);
 
+        string preferredSrc = !string.IsNullOrWhiteSpace(config.PreferredBeatmapSource) &&
+                              !config.PreferredBeatmapSource.Equals("auto", StringComparison.OrdinalIgnoreCase)
+            ? config.PreferredBeatmapSource
+            : (!string.IsNullOrWhiteSpace(config.ClientMode) &&
+               !config.ClientMode.Equals("auto", StringComparison.OrdinalIgnoreCase)
+                ? config.ClientMode
+                : "auto");
+
         using var resolvedBeatmap = BeatmapResolver.Resolve(
             config.BeatmapPath,
             rawHeader.BeatmapMd5,
             lazerData,
             stableDir,
-            config.PreferredBeatmapSource);
+            preferredSrc);
         if (resolvedBeatmap == null)
         {
             IpcReporter.Error($"Beatmap with MD5 {rawHeader.BeatmapMd5} not found in osu!lazer, osu!stable, or explicit beatmap path.");
@@ -310,7 +373,7 @@ public static class Program
         ffmpeg.FinishVideoAndMux(audioEngine, host.RenderedFrames);
 
         double finalDuration = host.RenderedFrames / (double)Math.Max(1, config.Fps);
-        IpcReporter.Completed(config.OutputPath, host.RenderedFrames, finalDuration, audioEngine.CapturedSampleCount);
+        IpcReporter.Completed(config.OutputPath, host.RenderedFrames, finalDuration, audioEngine.CapturedSampleCount, game.GameplayStartVideoMs);
         return 0;
     }
 

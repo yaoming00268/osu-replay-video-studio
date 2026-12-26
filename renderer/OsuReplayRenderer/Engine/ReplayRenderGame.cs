@@ -207,6 +207,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     private DependencyContainer dependencies = null!;
     private OsuScreenStack screenStack = null!;
     private BackgroundScreenStack backgroundStack = null!;
+    private Container overlayLayer = null!;
+    private TosuOverlayContainer? tosuOverlay;
     private MusicController musicController = null!;
     private BeatmapDifficultyCache difficultyCache = null!;
     private UserStatisticsWatcher statisticsWatcher = null!;
@@ -240,6 +242,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     }
 
     public double? CurrentGameplayClockTimeMs => replayPlayer?.GameplayElapsedMs;
+    public double GameplayStartVideoMs => gameplayStartedAtVideoMs ?? 0.0;
 
     public string GetLoadingDiagnostic()
     {
@@ -303,6 +306,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         // Keep osu!lazer's real SkinManager as ISkinSource (unwrapped!) so `skin is LegacySkin`
         // succeeds in ManiaLegacySkinTransformer / OsuLegacySkinTransformer / Taiko / Catch!
         screenStack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+        overlayLayer = new Container { RelativeSizeAxes = Axes.Both };
 
         Add(new Container
         {
@@ -310,7 +314,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             Children = new Drawable[]
             {
                 backgroundStack,
-                screenStack
+                screenStack,
+                overlayLayer
             }
         });
     }
@@ -370,6 +375,17 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         LocalConfig.SetValue(OsuSetting.UseResultsV2, config.UseSkinnedResultsV2);
         LocalConfig.SetValue(OsuSetting.HUDVisibilityMode,
             config.ShowHud ? HUDVisibilityMode.Always : HUDVisibilityMode.Never);
+
+        bool classicMode = config.UseClassicScoring ||
+            string.Equals(config.ClientMode, "stable", StringComparison.OrdinalIgnoreCase);
+        if (classicMode)
+        {
+            try
+            {
+                LocalConfig.SetValue(OsuSetting.ScoreDisplayMode, osu.Game.Rulesets.Scoring.ScoringMode.Classic);
+            }
+            catch { }
+        }
 
         // Configure osu!mania scroll speed & scroll direction directly in osu!lazer's ManiaRulesetConfigManager
         var maniaRulesetInfo = RulesetStore.GetRuleset(3);
@@ -473,6 +489,38 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         Beatmap.Value = workingBeatmap;
 
         PopulateLocalLeaderboardAndAvatars(rulesetInfo, workingBeatmap.BeatmapInfo, decodedScore.ScoreInfo);
+
+        // Mount optional tosu-style overlay plugins / comparison corner banner
+        if ((config.TosuOverlay != null && config.TosuOverlay.Enabled) ||
+            !string.IsNullOrWhiteSpace(config.ComparisonLabel))
+        {
+            try
+            {
+                var overlayCfg = config.TosuOverlay ?? new TosuOverlayConfig { Enabled = false };
+                var rulesetInst = rulesetInfo.CreateInstance();
+                var analysis = DanAndDifficultyAnalyzer.Analyze(
+                    workingBeatmap,
+                    rulesetInst,
+                    decodedScore.ScoreInfo.Mods,
+                    resolvedBeatmap.Summary,
+                    overlayCfg.CustomDanLabel);
+
+                tosuOverlay = new TosuOverlayContainer(
+                    overlayCfg,
+                    analysis,
+                    rulesetInst,
+                    decodedScore.ScoreInfo.Mods,
+                    config.ComparisonLabel);
+                overlayLayer.Clear();
+                overlayLayer.Add(tosuOverlay);
+                IpcReporter.Status("overlay",
+                    $"Tosu overlay active: {analysis.DanLabel} ★{analysis.ModdedStarRating:0.00} ({analysis.PatternTag})");
+            }
+            catch (Exception ex)
+            {
+                IpcReporter.Status("overlay", $"Warning: Failed to initialize tosu overlay: {ex.Message}");
+            }
+        }
 
         double rate = 1.0;
         foreach (var mod in decodedScore.ScoreInfo.Mods)
@@ -648,9 +696,16 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 Phase = RenderLifecyclePhase.Playing;
                 gameplayStartedAtVideoMs = videoTimeMs;
+                tosuOverlay?.EnsureHookedToPlayer(replayPlayer);
                 IpcReporter.Status("playing", "Gameplay rendering started");
             }
             return;
+        }
+
+        if (Phase == RenderLifecyclePhase.Playing && tosuOverlay != null)
+        {
+            tosuOverlay.EnsureHookedToPlayer(replayPlayer);
+            tosuOverlay.UpdatePlaybackTime(CurrentGameplayClockTimeMs ?? 0);
         }
 
         var currentScreen = screenStack.CurrentScreen;
@@ -690,6 +745,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 Phase = RenderLifecyclePhase.ShowingResults;
                 resultsShownAtVideoMs = videoTimeMs;
+                if (tosuOverlay != null) tosuOverlay.Alpha = 0;
                 IpcReporter.Status("results", "Rendering skinned results screen...");
                 return;
             }

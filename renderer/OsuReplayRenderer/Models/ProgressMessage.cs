@@ -54,14 +54,20 @@ public static class IpcReporter
             preview_path = previewPath
         });
 
-    public static void Completed(string outputPath, int totalFrames, double durationSeconds, int capturedSamples) =>
+    public static void Completed(
+        string outputPath,
+        int totalFrames,
+        double durationSeconds,
+        int capturedSamples,
+        double gameplayStartVideoMs = 0.0) =>
         Emit(new
         {
             type = "completed",
             output_path = outputPath,
             total_frames = totalFrames,
             duration_seconds = Math.Round(durationSeconds, 2),
-            captured_samples = capturedSamples
+            captured_samples = capturedSamples,
+            gameplay_start_video_ms = Math.Round(gameplayStartVideoMs, 2)
         });
 
     public static void Error(string message, string? details = null) =>

@@ -1,40 +1,66 @@
-# osu!lazer Replay Video Studio
+# osu! Replay Video Studio
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **日本語**
 
-ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接利用し、**osu! リプレイ（`.osr`）を高品質動画へ変換**する Windows デスクトップアプリです。UI は **Rust + ベクター描画 GUI（`eframe`/`egui`）** で構築されています。
+[![Release](https://img.shields.io/github/v/release/yaoming00268/osu-replay-video-studio?style=flat-square&color=ff66ab)](https://github.com/yaoming00268/osu-replay-video-studio/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4cd6ff?style=flat-square)](https://github.com/yaoming00268/osu-replay-video-studio)
+[![License](https://img.shields.io/github/license/yaoming00268/osu-replay-video-studio?style=flat-square)](LICENSE)
 
-## 主な機能
+ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接組み込み、**osu! リプレイ（`.osr`）を高画質動画へレンダリング**する Windows デスクトップツールです。モダンな **グラスモーフィズム Rust ベクター GUI（`eframe`/`egui`）** を備えています。
 
-- **osu!lazer エンジン直接統合**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` をそのまま再利用。スキン適用後のリザルト画面やノーツ見た目までゲーム内と完全に一致します。
-- **全 4 モード対応**：`osu!`、`osu!taiko`、`osu!catch`、`osu!mania`（コンバート譜面対応）。
-- **決定論的ゼロジッタークロック**：`FramedBeatmapClock` 内部のリアルタイム時計を固定ステップ `ManualClock` に置き換え（実測 `maxFrameJitter = 0.000 ms`）、背景動画デコードや描画速度変動によるカクつきを解消します。
-- **バックグラウンドサイレント描画**：オフスクリーン描画によりポップアップウィンドウを表示せず、レンダリング中のスピーカー出力もミュートされます。
-- **osu!lazer & osu!stable 両対応**：`osu!lazer`（`client.realm` 読み取り専用スナップショット + `files/`）と `osu!stable`（`osu!.db` + `scores.db` + `Songs/` + `Skins/`）から譜面・スキン・ローカルスコアを取得可能。ドラッグ＆ドロップにも対応。
-- **ローカルランキング & アバター表示**：ローカルスコアを左側のゲーム内リーダーボードに表示し、プレイヤーアバター（`https://a.ppy.sh/{id}`）を自動取得・ディスクキャッシュします。
-- **背景動画・ストーリーボード設定**：静止画／動画背景の暗さ（`0%–100%`）、ぼかし、ブレイク時明化、動画／SB 表示切替に対応。
-- **osu!mania 設定**：スクロール速度（`1.0–40.0`）およびスクロール方向（`Down` / `Up`）を調整可能。
-- **24-bit ロスレス音声 & キー音ミキシング**：`ManagedBass` + `BassFx` によるオフライン決定論的ミキシング（DT/HT/NC 対応）。マスター／BGM／キー音音量・オフセット調整に加え、**原曲コピー／24-bit FLAC／24-bit PCM・ALAC／512k〜192k AAC** を選択可能（WebM は自動で Opus 256k に最適化）。
-- **適応型スピードモード & 並列バッチキュー**：**急速**（GPU `NVENC`/`QSV`/`AMF` または CPU マルチコア + 非同期パイプ + PC 環境に応じた自動並列数制御）、**均衡**、**低速**（`BelowNormal` 低優先度・スレッド制限）の 3 モードを搭載。複数 `.osr` の一括ドロップ＆共通設定でのキュー出力に対応。
-- **設定の自動保存**：終了時に全パラメータとキューを `%APPDATA%\OsuReplayStudio\settings.json` に自動保存し、次回起動時に復元します。
+## 主な機能（v2.0.0）
+
+### 1. osu!lazer エンジン直結 & デュアルクライアント対応
+- **ゲーム内とピクセル単位で一致**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` を再利用し、球体/バー系スキン・ヒットライティング・動画/ストーリーボード背景・スキン対応リザルト画面 V2 を忠実に再現。
+- **全 4 モード + Classic スコア**：`osu!`、`osu!taiko`、`osu!catch`、`osu!mania`（コンバート含む）と `osu!stable` Classic スコア表示に対応。
+- **決定論的ゼロジッタークロック**：内部クロックをフレーム同期 `ManualClock` に固定（`0.000 ms` ジッター）し、動画背景デコード等によるカクつきを解消。
+- **サイレント・バックグラウンド出力**：ポップアップなし・スピーカー無音でレンダリング。
+- **24-bit ロスレス音声 & キー音ミックス**：`ManagedBass` + `BassFx` によるオフライン決定論ミックス（DT/HT/NC 対応）。**元音声ストリームコピー / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM は Opus 256k に自動調整）。
+
+### 2. osu!lazer 風 3 階層ライブラリ & カバーアート表示
+- **`osu!lazer` / `osu!stable` 分離ブラウザー**：`osu!lazer`（`client.realm` 読み取り専用）と `osu!stable`（`osu!.db` / `scores.db` / `collection.db` / `Data/r/*.osr`）をゲーム起動中でもロックせず読み込み可能。
+- **非同期カバーアートキャッシュ**：拡張子なしの `osu!lazer` ハッシュ画像や `osu!stable` の `.osu` `[Events]` 背景（JPG/PNG/WebP/BMP）をバックグラウンドでデコードし、LRU テクスチャキャッシュで高速表示。
+- **3 階層ナビゲーション**：**譜面セット一覧（カバーアート + 難易度スペクトラム）→ 難易度一覧（ヒーローバナー + ステータスカード）→ ローカルスコア一覧**（全スコア表示も切替可能）。
+- **公式検索・フィルター構文**：`star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、除外 `-7k`、フレーズ検索、コレクション、並び替え、ワンクリック出力および複数選択一括キュー登録。
+- **ローカルリーダーボード & アバター**：ローカルスコアと実プレイヤーアバター（`https://a.ppy.sh/{id}`）を取得・キャッシュしてゲーム内左側に表示。
+
+### 3. 任意のアスペクト比・解像度
+- **任意の偶数解像度（`360×360`～`3840×3840`）**：`16:9` だけでなく、`9:16` 縦動画（Shorts/TikTok）、`4:3`、`1:1` 正方形、`21:9` ウルトラワイド、`16:10`、`3:2`、カスタム `W×H` に対応。
+- **短辺基準プリセット & 縦横切替**：`480p` / `720p` / `1080p` / `1440p` / `4K`、比率ロック、ワンクリック `W↔H` 入れ替え。
+- **Windows クランプ保護**：Win32 `SWP_NOSENDCHANGING` ガードと等比フォールバックにより、1080p モニター上でも縦長動画が引き伸ばされません。
+
+### 4. 最大 8 画面同時比較（スロットごとの完全個別設定）
+- **2～8 スロットの独立設定**：各スロットごとにリプレイ、クライアント種別、スキン（`.osk`/フォルダ/登録済）、ラベル、Classic スコア、背景ディム/ブラー、ストーリーボード/動画、Mania スクロール速度・方向、HUD/リザルト、音量/オフセット、Tosu テーマ/ON-OFF を独立して指定可能。
+- **10 種類のレイアウト**：自動グリッド、`1×N` 横並び、`N×1` 縦並び、`2×2` / `3×2` / `4×2` / `2×4`、左メイン、上メイン、右下 PiP。
+- **フレーム精度同期 & 適応型並列実行**：FFmpeg `-/filter_complex` スクリプトで開始フレームを精密同期し、CPU/RAM に応じた並列数で高速合成（単一/ミックス/ステレオ分離音声対応）。
+
+### 5. ドラッグ対応・アスペクト比適応 Tosu 風オーバーレイ
+- **7 種類のコミュニティスタイル**：`Argon Lazer`（デフォルト）、`Acrylic Pill`、`Tosu Minimal`、`Stream Dock`、`Sakura Glass`、`Neon Cyber`、`Clean Light`。
+- **5 つのリアルタイム指標**：段位・難易度バッジ、UR & ヒットエラーバー、リアルタイム PP & 色分け判定カウント、Strain 密度グラフ、KPS モニター。
+- **インタラクティブ・ドラッグ編集**：動画比率に同期したキャンバス上で直接ドラッグ配置（スナップガイド付、`Shift` で自由移動）、レイアウトプリセット（標準 / 9:16 縦 / Mania 左右対称 / 下部ドック）、**全体/背景カード（0% 透過可）/枠線/個別コンポーネントの透明度・角丸・拡大率**を細かく調整可能。
+
+### 6. モダンなグラスモーフィズム Rust GUI
+- **6 ページ構成**：ライブラリ / スタジオ / 同時比較 / Tosu プラグイン / キュー / 設定。
+- **4 種類のガラステーマ**：`Obsidian Glass`、`Sakura Frosted`、`Arctic Aurora`、`Light Frosted`（WCAG AA 準拠）、アクセントカラー・透過率・角丸・UI スケール調整、狭幅ウィンドウでのサイドバー自動折りたたみ。
+- **速度モード & 設定永続化**：**Turbo**（GPU `NVENC`/`QSV`/`AMF` または CPU マルチコア + ハードウェア適応並列）、**Balanced**、**Low**（低負荷 `BelowNormal`）。設定は `%APPDATA%\OsuReplayStudio\settings.json` に自動保存。
 
 ## 動作環境
 
-- **OS**：Windows 10/11（x64）
-- **osu!lazer**：ローカルインストール済み（既定 `%LOCALAPPDATA%\osulazer\current`）
+- **OS**：Windows 10/11 (x64)
+- **osu!lazer**：ローカルインストール済（既定 `%LOCALAPPDATA%\osulazer\current`）
 - **.NET 10 Runtime**（または .NET 10 SDK）
-- **FFmpeg**（`ffmpeg` / `ffprobe` が `PATH` に含まれていること）
+- **FFmpeg**（`ffmpeg` と `ffprobe` が `PATH` にあること）
+- *（任意）* **osu!stable**（デュアルライブラリ・Classic リプレイ用）
 
 ## クイックスタート（配布版）
 
-1. [Releases](../../releases) から `OsuReplayStudio-v1.0.0-win-x64.zip` をダウンロードします。
-2. 任意のフォルダへ展開します。
-3. `osu_replay_studio.exe` を起動します。
-4. `.osr` リプレイや `.osk` スキンをドラッグ＆ドロップし、設定を調整してエクスポートします。
+1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.0.0-win-x64.zip` をダウンロードして解凍します。
+2. `osu_replay_studio.exe` を起動します。
+3. 3 階層ライブラリから直接出力・キュー追加・比較スロット（`#1–#8`）登録するか、`.osr` / `.osk` / `.osu` / `.osz` ファイルをウィンドウへドラッグ＆ドロップしてください。
 
 ## ソースからのビルド
 
-**.NET 10 SDK**、**Rust**（MSVC ツールチェーン）、**Visual Studio C++ Build Tools** が必要です。
+**.NET 10 SDK**、**Rust**（stable MSVC）、**Visual Studio C++ Build Tools** が必要です。
 
 ```powershell
 # 1. C# レンダラーのビルド (Release)
@@ -43,7 +69,11 @@ dotnet build renderer\OsuReplayRenderer\OsuReplayRenderer.csproj -c Release
 # 2. Rust ベクター GUI のビルド (Release)
 cargo build --release --manifest-path gui\Cargo.toml
 
-# 3. 起動
+# 3. テスト & 検証
+cargo test --manifest-path gui\Cargo.toml
+powershell -ExecutionPolicy Bypass -File tests\run_verification.ps1
+
+# 4. 起動
 powershell -ExecutionPolicy Bypass -File launch.ps1
 ```
 

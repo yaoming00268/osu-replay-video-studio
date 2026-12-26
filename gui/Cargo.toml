@@ -8,7 +8,7 @@ description = "Vector GUI for direct osu!lazer Replay-to-Video rendering"
 eframe = { version = "0.29", default-features = true }
 egui = "0.29"
 egui_extras = { version = "0.29", features = ["image"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

@@ -133,6 +133,21 @@ public sealed class RenderConfig
     [JsonPropertyName("preferred_beatmap_source")]
     public string PreferredBeatmapSource { get; set; } = "auto"; // "auto", "lazer", "stable"
 
+    // Client compatibility & stable classic mode
+    [JsonPropertyName("client_mode")]
+    public string ClientMode { get; set; } = "auto"; // "auto", "lazer", "stable"
+
+    [JsonPropertyName("use_classic_scoring")]
+    public bool UseClassicScoring { get; set; } = false;
+
+    // Optional tosu-style overlay plugins
+    [JsonPropertyName("tosu_overlay")]
+    public TosuOverlayConfig? TosuOverlay { get; set; }
+
+    // Optional corner label (used by side-by-side comparison mode)
+    [JsonPropertyName("comparison_label")]
+    public string? ComparisonLabel { get; set; }
+
     // Preview & testing hooks
     [JsonPropertyName("preview_output_path")]
     public string? PreviewOutputPath { get; set; }

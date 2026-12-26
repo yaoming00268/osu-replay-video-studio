@@ -1,49 +1,85 @@
-# osu!lazer Replay Video Studio
+# osu! Replay Video Studio
 
 [English](README.md) | **简体中文** | [日本語](README.ja.md)
 
-一款直接复用本地 **osu!lazer 现有引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）将 **`.osr` 回放无损直转高清视频**的 Windows 桌面工具，前端采用 **Rust + 矢量绘制 GUI (`eframe`/`egui`)**。
+[![Release](https://img.shields.io/github/v/release/yaoming00268/osu-replay-video-studio?style=flat-square&color=ff66ab)](https://github.com/yaoming00268/osu-replay-video-studio/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4cd6ff?style=flat-square)](https://github.com/yaoming00268/osu-replay-video-studio)
+[![License](https://img.shields.io/github/license/yaoming00268/osu-replay-video-studio?style=flat-square)](LICENSE)
 
-## 核心特性
+一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-- **直接复用 osu!lazer 引擎**：直接加载本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，输出画面与 osu!lazer 内观看完全一致（完整支持球皮/线皮、打击特效与带皮肤 Results V2 结算画面）。
-- **全 4 模式支持**：完整支持 `osu!`、`osu!taiko`、`osu!catch`、`osu!mania`（含转谱）。
-- **确定性零抖动帧时钟**：替换 `FramedBeatmapClock` 内部的实时墙钟为锁定步进的 `ManualClock`（实测 `maxFrameJitter = 0.000 ms`），彻底消除背景视频解码、渲染帧率波动或休眠导致的游玩卡顿。
-- **后台静默无窗渲染**：离屏隐藏渲染，全程无桌面弹窗，且渲染期间扬声器静音。
-- **osu!lazer & osu!stable 双库读取**：自动读取 `osu!lazer`（`client.realm` 只读快照 + `files/`）与 `osu!stable`（`osu!.db` + `scores.db` + `Songs/` + `Skins/`），并支持直接拖拽 `.osr` / `.osk` / `.osu` / `.osz` 或文件夹。
-- **本地排行榜与玩家头像**：自动读取本地 `client.realm` 与 `scores.db` 成绩填充左侧排行榜，并自动拉取及磁盘缓存真实玩家头像（`https://a.ppy.sh/{id}`）。
-- **背景视频与 Storyboard 调节**：图片/视频背景暗度（`0%–100%`）、模糊度、休息段提亮、视频/SB 开关均可调。
-- **osu!mania 参数调节**：下落速度（`1.0–40.0`）与方向（`Down` / `Up`）可调。
-- **24-bit 无损音频与 Key 音独立混音**：离线确定性 `ManagedBass` + `BassFx` 混音（支持 DT/HT/NC 变速变调），总音量 / 音乐 / Key 音与偏移独立可调；音频质量可选 **原曲直出/无损**、**24-bit FLAC**、**24-bit PCM/ALAC**、**512k / 320k / 256k / 192k AAC**（WebM 自动适配 Opus 256k）。
-- **自适应速度档位与多回放并发队列**：提供 **急速**（可选 GPU 硬件编码 `NVENC`/`QSV`/`AMF` 或 CPU 多核 + 异步管道 + 跨设备自适应多回放并发）、**均衡**、**低速**（`BelowNormal` 低优先级、限制线程、最小化占用）。支持一次拖入多个 `.osr` 批量队列导出并共享同一套参数。
-- **参数自动记忆**：所有设置与队列列表自动保存至 `%APPDATA%\OsuReplayStudio\settings.json`，下次启动自动恢复。
+## 核心特性（v2.0.0）
+
+### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
+- **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
+- **4 模式全支持 + Classic 计分**：完整支持 `osu!`、`osu!taiko`、`osu!catch`、`osu!mania`（含转谱）以及 `osu!stable` Classic 经典计分显示。
+- **确定性零抖动时钟**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），彻底消除背景视频解码或帧延迟造成的游玩画面卡顿。
+- **后台静默渲染**：全程无弹窗、不抢焦点、扬声器静音输出。
+- **24-bit 无损音频与 Key 音混音**：基于 `ManagedBass` + `BassFx` 的离线确定性混音，支持 DT/HT/NC 变速、总音量/音乐/打击音独立调节与偏移校准，提供 **原音频无损直出 / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM 自动适配 Opus 256k）。
+
+### 2. 类 osu!lazer 三级谱面库 & 异步曲绘封面
+- **`osu!lazer` 与 `osu!stable` 独立分库**：只读读取 `osu!lazer`（`client.realm` + `files/`）与 `osu!stable`（`osu!.db`、`scores.db`、`collection.db`、`Data/r/*.osr`、`Songs/`、`Skins/`），不锁游戏数据库，可边玩边读。
+- **异步曲绘封面缓存**：后台线程自动解码无扩展名 `osu!lazer` 哈希曲绘与 `osu!stable` `.osu` `[Events]` 封面（支持 JPG/PNG/WebP/BMP），内置 LRU 显存纹理缓存，流畅浏览上万张谱面。
+- **三级层级浏览**：仿 osu!lazer 的 **谱面列表（曲绘封面卡片 + 星级谱条）→ 该谱面难度列表（封面头图 + 难度详情卡）→ 该难度本地成绩列表**（同时保留「全部本地成绩」视图）。
+- **官方搜索与筛选语法**：完整支持 `star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、减号排除（`-7k`）、引号短语、收藏夹筛选、多字段排序，支持单键导出及跨库多选批量入队。
+- **本地排行榜与真实玩家头像**：读取本地成绩生成左侧游玩排行榜，自动抓取并本地缓存玩家头像（`https://a.ppy.sh/{id}`）。
+
+### 3. 任意视频比例自由调节
+- **任意偶数分辨率（`360×360` ~ `3840×3840`）**：突破 `16:9` 限制，支持 `9:16` 竖屏（短视频/B站/抖音/Shorts）、`4:3`、`1:1` 方形、`21:9` 超宽、`16:10`、`3:2` 与自定义宽高。
+- **短边清晰度档位 & 比例锁定**：按短边自动换算 `480p` / `720p` / `1080p` / `1440p` / `4K`，支持一键交换宽/高与锁定比例。
+- **Windows 防限高拉伸护栏**：内置 Win32 `SWP_NOSENDCHANGING` 保护与等比视口/中心裁切机制，在 1080p 屏幕上导出竖屏视频也绝不拉伸变形。
+
+### 4. 最高 8 路同屏对比（每路参数完全独立）
+- **2–8 槽位完全独立配置**：每个槽位都可单独设置回放、客户端源、皮肤（`.osk`/目录/已安装）、角标标题、Classic 计分、背景暗度/模糊、故事板/视频、Mania 下落速度与方向、HUD/结算开关、独立音量/偏移及独立 Tosu 主题/开关。
+- **10 种排版布局**：智能自适应网格、`1×N` 横向一字排开、`N×1` 纵向叠放、`2×2` / `3×2` / `4×2` / `2×4` 网格、左侧主画面、顶部主画面与右下角画中画。
+- **帧级起跳同步 & 自适应并发**：通过 FFmpeg `-/filter_complex` 滤镜脚本实现帧级同步合成，按本机 CPU/内存自适应并发渲染，支持单路音频、全部混合或奇偶双声道分离。
+
+### 5. 社区审美类 Tosu 插件（自由拖拽 + 比例自适应 + 透明度精调）
+- **7 套社区风格主题**：`Argon Lazer`（默认竞技风）、`Acrylic Pill`（圆润毛玻璃）、`Tosu Minimal`（透明悬浮极简）、`Stream Dock`（主播信息条）、`Sakura Glass`（樱雾柔粉）、`Neon Cyber`（赛博霓虹）、`Clean Light`（晴空浅色）。
+- **5 大实时数据组件**：
+  - **谱面段位与难度面板**（自动识别/推算段位、星级、Mod、BPM、四维与峰值 NPS）
+  - **UR 与击打误差条**（实时 UR/cvUR、平均偏差、圆角分色窗口与淡出刻度）
+  - **实时 PP 与分色判定计数**（基于 `DifficultyCalculator.CalculateTimed` 的实时 PP / FC PP 与 MAX/300/200/100/50/Miss 色点统计）
+  - **难度密度曲线（Strain Graph）**（已播高亮/未播暗化柱状图 + 实时播放指针）
+  - **实时按键速率（KPS Monitor）**（等宽数字、峰值、总击打数与动态活动条）
+- **交互式拖拽画布**：与当前视频比例同步的可视化拖拽编辑（支持磁吸对齐，按住 `Shift` 自由微调），内置 `默认均衡`、`竖屏 9:16`、`Mania 左右对称`、`底栏极简` 布局预设；支持独立调节 **整体不透明度、卡片背景透明（可降至 0% 纯文字悬浮）、边框透明、圆角半径与单组件独立透明度**，切换视频比例后组件自动适配防出界。
+
+### 6. 现代化毛玻璃 Rust 矢量 GUI
+- **6 大导航页面**：`谱面与成绩库`、`快速渲染室`、`同屏对比`、`Tosu 插件`、`批量队列`、`外观与设置`。
+- **4 套毛玻璃主题**：`曜石琉璃`、`樱雾冰晶`、`极光冰蓝`、`晴空毛玻璃`（WCAG AA 对比度），可自定义强调色、玻璃透明度、圆角、缩放比例，窄窗口自动折叠侧边栏。
+- **自适应性能档位 & 配置记忆**：支持 **急速 Turbo**（GPU `NVENC`/`QSV`/`AMF` 或 CPU 多核 + 硬件自适应多任务并发）、**均衡**、**低占用**（`BelowNormal` 限线程低扰动）。所有设置自动保存至 `%APPDATA%\OsuReplayStudio\settings.json`。
 
 ## 运行环境
 
-- **系统**：Windows 10/11（x64）
+- **操作系统**：Windows 10/11（x64）
 - **osu!lazer**：本地已安装（默认 `%LOCALAPPDATA%\osulazer\current`）
 - **.NET 10 Runtime**（或 .NET 10 SDK）
-- **FFmpeg**（`ffmpeg` 与 `ffprobe` 已加入系统 `PATH`）
+- **FFmpeg**（确保 `ffmpeg` 与 `ffprobe` 已加入 `PATH`）
+- *（可选）* 本地安装 **osu!stable** 以启用双端谱面库与 Classic 回放浏览
 
-## 快速使用（分发包）
+## 快速使用（便携分发包）
 
-1. 在 [Releases](../../releases) 下载 `OsuReplayStudio-v1.0.0-win-x64.zip`。
-2. 解压到任意目录。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.0.0-win-x64.zip`。
+2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
-4. 拖入 `.osr` 回放（支持多选加入队列）与 `.osk` 皮肤，按需调整参数后点击导出即可。
+4. 可直接在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可以直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。
 
 ## 从源码构建
 
-需要 **.NET 10 SDK**、**Rust**（MSVC 工具链）及 **Visual Studio C++ 生成工具**。
+需要 **.NET 10 SDK**、**Rust**（stable MSVC 工具链）及 **Visual Studio C++ 生成工具**。
 
 ```powershell
-# 1. 编译 C# 渲染引擎 (Release)
+# 1. 编译 C# osu!lazer 渲染引擎 (Release)
 dotnet build renderer\OsuReplayRenderer\OsuReplayRenderer.csproj -c Release
 
 # 2. 编译 Rust 矢量 GUI (Release)
 cargo build --release --manifest-path gui\Cargo.toml
 
-# 3. 一键启动
+# 3. 运行单元测试与端到端校验
+cargo test --manifest-path gui\Cargo.toml
+powershell -ExecutionPolicy Bypass -File tests\run_verification.ps1
+
+# 4. 一键启动
 powershell -ExecutionPolicy Bypass -File launch.ps1
 ```
 

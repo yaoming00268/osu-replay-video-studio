@@ -89,7 +89,10 @@ public static class OsuPathDetector
         string defaultSongs = Path.Combine(stableDir, "Songs");
         try
         {
-            string? cfg = Directory.GetFiles(stableDir, "osu!.*.cfg").FirstOrDefault();
+            string userCfg = Path.Combine(stableDir, $"osu!.{Environment.UserName}.cfg");
+            string? cfg = File.Exists(userCfg)
+                ? userCfg
+                : Directory.GetFiles(stableDir, "osu!.*.cfg").FirstOrDefault();
             if (cfg != null)
             {
                 foreach (string line in File.ReadAllLines(cfg))

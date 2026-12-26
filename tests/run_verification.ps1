@@ -50,7 +50,25 @@ if (-not [string]::IsNullOrWhiteSpace($ReplayPath) -and (Test-Path $ReplayPath))
     }
 }
 
-# 4. Edge cases: missing replay, missing beatmap MD5, missing config
+# 4. Library loading (osu!lazer and osu!stable strictly separated)
+if ($pJson.osu_lazer_data_dir) {
+    $lazerLibPath = Join-Path $env:TEMP "verify_lazer_lib.json"
+    $lRes = (& $exe load-library --source lazer --out $lazerLibPath 2>$null) | ConvertFrom-Json
+    Assert-True ($lRes.type -eq "library_loaded" -and $lRes.source -eq "lazer") "load-library(lazer) succeeds"
+    Assert-True ($lRes.beatmaps -gt 0) "load-library(lazer) loads beatmaps ($($lRes.beatmaps))"
+    Assert-True ($lRes.scores -ge 0) "load-library(lazer) loads scores ($($lRes.scores)) and collections ($($lRes.collections))"
+    if (Test-Path $lazerLibPath) { Remove-Item $lazerLibPath -Force -ErrorAction SilentlyContinue }
+}
+if ($pJson.osu_stable_dir) {
+    $stableLibPath = Join-Path $env:TEMP "verify_stable_lib.json"
+    $sRes = (& $exe load-library --source stable --out $stableLibPath 2>$null) | ConvertFrom-Json
+    Assert-True ($sRes.type -eq "library_loaded" -and $sRes.source -eq "stable") "load-library(stable) succeeds"
+    Assert-True ($sRes.beatmaps -gt 0) "load-library(stable) loads beatmaps ($($sRes.beatmaps))"
+    Assert-True ($sRes.scores -ge 0) "load-library(stable) loads scores ($($sRes.scores))"
+    if (Test-Path $stableLibPath) { Remove-Item $stableLibPath -Force -ErrorAction SilentlyContinue }
+}
+
+# 5. Edge cases: missing replay, missing beatmap MD5, missing config, missing compare config, nonexistent stable dir
 $missingBm = (& $exe lookup-beatmap --md5 "00000000000000000000000000000000" 2>$null) | ConvertFrom-Json
 Assert-True ($missingBm.found -eq $false) "Edge case: nonexistent MD5 returns found=false"
 
@@ -60,7 +78,15 @@ Assert-True ($missingOsr.type -eq "error") "Edge case: nonexistent .osr returns 
 $missingCfg = (& $exe render --config (Join-Path $env:TEMP "nonexistent_cfg_check.json") 2>$null) | ConvertFrom-Json
 Assert-True ($missingCfg.type -eq "error") "Edge case: nonexistent render config returns structured JSON error"
 
-# 5. Rust release GUI binary exists
+$missingCmpCfg = (& $exe render-compare --config (Join-Path $env:TEMP "nonexistent_cmp_check.json") 2>$null) | ConvertFrom-Json
+Assert-True ($missingCmpCfg.type -eq "error") "Edge case: nonexistent compare config returns structured JSON error"
+
+$emptyStableOut = Join-Path $env:TEMP "verify_empty_stable.json"
+$emptyStable = (& $exe load-library --source stable --stable-dir (Join-Path $env:TEMP "nonexistent_stable_dir_xyz") --out $emptyStableOut 2>$null) | ConvertFrom-Json
+Assert-True ($emptyStable.type -eq "library_loaded" -and $emptyStable.beatmaps -eq 0) "Edge case: nonexistent stable dir returns clean empty library"
+if (Test-Path $emptyStableOut) { Remove-Item $emptyStableOut -Force -ErrorAction SilentlyContinue }
+
+# 6. Rust release GUI binary exists
 $guiExe = Join-Path $root "gui\target\release\osu_replay_studio.exe"
 Assert-True (Test-Path $guiExe) "Rust vector GUI Release executable built"
 
