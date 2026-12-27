@@ -97,6 +97,54 @@ public static class Program
                         return 0;
                     }
 
+                case "analyze-mania":
+                    {
+                        string beatmapPath = GetArgValue(args, "--beatmap") ?? (args.Length > 1 ? args[1] : string.Empty);
+                        if (string.IsNullOrWhiteSpace(beatmapPath) || !File.Exists(beatmapPath))
+                        {
+                            IpcReporter.Error("Usage: analyze-mania --beatmap <file.osu> [--rate 1.0] [--hr] [--ez] [--extended] [--always-ln]");
+                            return 2;
+                        }
+                        double rate = double.TryParse(GetArgValue(args, "--rate"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double r) ? r : 1.0;
+                        bool hr = args.Any(a => string.Equals(a, "--hr", StringComparison.OrdinalIgnoreCase));
+                        bool ez = args.Any(a => string.Equals(a, "--ez", StringComparison.OrdinalIgnoreCase));
+                        bool ext = args.Any(a => string.Equals(a, "--extended", StringComparison.OrdinalIgnoreCase));
+                        bool alwaysLn = args.Any(a => string.Equals(a, "--always-ln", StringComparison.OrdinalIgnoreCase));
+
+                        string osuText = File.ReadAllText(beatmapPath);
+                        var info = DanAndDifficultyAnalyzer.AnalyzeManiaOsuText(osuText, rate, hr, ez, ext, alwaysLn);
+                        IpcReporter.Emit(new
+                        {
+                            type = "mania_analysis",
+                            data = new
+                            {
+                                key_count = info.KeyCount,
+                                clock_rate = info.ClockRate,
+                                sunny_sr = info.SunnyStarRating,
+                                sunny_ln_sr = info.SunnyLnStarRating,
+                                ln_ratio = info.LnRatio,
+                                rc_dan_label = info.RcDanLabel,
+                                rc_dan_base = info.RcDanBase,
+                                rc_dan_degree = info.RcDanDegree,
+                                rc_dan_numeric = info.RcDanNumeric,
+                                rc_dan_progress = Math.Round(info.RcDanProgress, 3),
+                                show_ln_dan = info.ShowLnDan,
+                                ln_dan_label = info.LnDanLabel,
+                                ln_dan_base = info.LnDanBase,
+                                ln_dan_degree = info.LnDanDegree,
+                                dan_label = info.DanLabel,
+                                mode_tag = info.ModeTag,
+                                has_sv = info.HasSv,
+                                sv_amount = info.SvAmount,
+                                is_vibro = info.IsVibro,
+                                pattern_category = info.PatternCategory,
+                                pattern_tag = info.PatternTag,
+                                top_patterns = info.TopPatterns
+                            }
+                        });
+                        return 0;
+                    }
+
                 case "lookup-beatmap":
                     {
                         string md5 = GetArgValue(args, "--md5") ?? (args.Length > 1 ? args[1] : string.Empty);

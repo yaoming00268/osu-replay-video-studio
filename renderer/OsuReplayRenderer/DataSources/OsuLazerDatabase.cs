@@ -672,33 +672,7 @@ public static class OsuLazerDatabase
     }
 
     private static string[] ParseLazerModsAcronyms(string modsJson)
-    {
-        if (string.IsNullOrWhiteSpace(modsJson))
-            return Array.Empty<string>();
-        try
-        {
-            using var doc = JsonDocument.Parse(modsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
-                return Array.Empty<string>();
-            var list = new List<string>();
-            foreach (var elem in doc.RootElement.EnumerateArray())
-            {
-                if (elem.ValueKind == JsonValueKind.Object &&
-                    elem.TryGetProperty("acronym", out var acr) &&
-                    acr.ValueKind == JsonValueKind.String)
-                {
-                    string s = acr.GetString() ?? string.Empty;
-                    if (!string.IsNullOrWhiteSpace(s))
-                        list.Add(s);
-                }
-            }
-            return list.ToArray();
-        }
-        catch
-        {
-            return Array.Empty<string>();
-        }
-    }
+        => ModDisplayFormatter.FormatLazerModsJson(modsJson);
 
     private static void ParseLazerStatistics(
         string statsJson,

@@ -14,8 +14,7 @@ struct CoverRequest {
     key: String,
     background_path: String,
     osu_file_path: String,
-    target_w: u32,
-    target_h: u32,
+    max_dim: u32,
 }
 
 struct CoverDecoded {
@@ -48,7 +47,7 @@ impl CoverArtCache {
             .spawn(move || {
                 while let Ok(req) = req_rx.recv() {
                     let color_img = resolve_cover_image_path(&req.background_path, &req.osu_file_path)
-                        .and_then(|p| decode_and_crop_banner(&p, req.target_w, req.target_h));
+                        .and_then(|p| decode_preserving_aspect(&p, req.max_dim));
                     let _ = res_tx.send(CoverDecoded {
                         key: req.key,
                         image: color_img,
@@ -93,15 +92,14 @@ impl CoverArtCache {
         }
     }
 
-    /// Request a cover art texture for a beatmap/set. Returns cached handle immediately if available,
-    /// otherwise queues async background loading and returns None.
+    /// Request a natural-aspect cover art texture for a beatmap/set.
+    /// Pair with `compute_cover_uv(tex.size_vec2(), rect.size())` when drawing so images are NEVER squashed.
     pub fn request_cover(
         &mut self,
         key: &str,
         background_path: &str,
         osu_file_path: &str,
-        target_w: u32,
-        target_h: u32,
+        max_dim: u32,
     ) -> Option<&TextureHandle> {
         if self.textures.contains_key(key) {
             return self.textures.get(key).and_then(|opt| opt.as_ref());
@@ -113,8 +111,7 @@ impl CoverArtCache {
                 key: key.to_string(),
                 background_path: background_path.to_string(),
                 osu_file_path: osu_file_path.to_string(),
-                target_w: target_w.clamp(64, 960),
-                target_h: target_h.clamp(48, 540),
+                max_dim: max_dim.clamp(128, 960),
             });
         }
         None
@@ -239,7 +236,32 @@ fn is_image_ext(filename: &str) -> bool {
         || lower.ends_with(".bmp")
 }
 
-fn decode_and_crop_banner(path: &Path, target_w: u32, target_h: u32) -> Option<ColorImage> {
+/// Computes centered CSS `object-fit: cover` UV coordinates so a texture with `tex_size`
+/// fills `target_size` with 1:1 pixel aspect ratio and ZERO compression/stretching.
+pub fn compute_cover_uv(tex_size: egui::Vec2, target_size: egui::Vec2) -> egui::Rect {
+    let full = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || target_size.x <= 0.0 || target_size.y <= 0.0 {
+        return full;
+    }
+    let tex_aspect = tex_size.x / tex_size.y;
+    let target_aspect = target_size.x / target_size.y;
+    if (tex_aspect - target_aspect).abs() < 1e-3 {
+        return full;
+    }
+    if target_aspect > tex_aspect {
+        // Target is wider than texture -> crop top/bottom symmetrically
+        let v_span = (tex_aspect / target_aspect).clamp(0.0, 1.0);
+        let v0 = (1.0 - v_span) * 0.5;
+        egui::Rect::from_min_max(egui::Pos2::new(0.0, v0), egui::Pos2::new(1.0, v0 + v_span))
+    } else {
+        // Target is taller than texture -> crop left/right symmetrically
+        let u_span = (target_aspect / tex_aspect).clamp(0.0, 1.0);
+        let u0 = (1.0 - u_span) * 0.5;
+        egui::Rect::from_min_max(egui::Pos2::new(u0, 0.0), egui::Pos2::new(u0 + u_span, 1.0))
+    }
+}
+
+fn decode_preserving_aspect(path: &Path, max_dim: u32) -> Option<ColorImage> {
     // osu!lazer hashed files in `files/<h>/<h2/>/<sha256>` have NO extension, so guess format from magic bytes!
     let img = image::ImageReader::open(path)
         .ok()?
@@ -247,25 +269,16 @@ fn decode_and_crop_banner(path: &Path, target_w: u32, target_h: u32) -> Option<C
         .ok()?
         .decode()
         .ok()?;
-    let tw = target_w.max(1);
-    let th = target_h.max(1);
     let (sw, sh) = (img.width().max(1), img.height().max(1));
-
-    let target_aspect = tw as f64 / th as f64;
-    let src_aspect = sw as f64 / sh as f64;
-
-    let (crop_w, crop_h) = if src_aspect > target_aspect {
-        let cw = (sh as f64 * target_aspect).round() as u32;
-        (cw.clamp(1, sw), sh)
+    let longest = sw.max(sh);
+    let resized = if longest > max_dim {
+        let scale = max_dim as f64 / longest as f64;
+        let tw = ((sw as f64 * scale).round() as u32).max(1);
+        let th = ((sh as f64 * scale).round() as u32).max(1);
+        img.resize_exact(tw, th, FilterType::Triangle)
     } else {
-        let ch = (sw as f64 / target_aspect).round() as u32;
-        (sw, ch.clamp(1, sh))
+        img
     };
-
-    let crop_x = (sw.saturating_sub(crop_w)) / 2;
-    let crop_y = (sh.saturating_sub(crop_h)) / 2;
-    let cropped = img.crop_imm(crop_x, crop_y, crop_w, crop_h);
-    let resized = cropped.resize_exact(tw, th, FilterType::Triangle);
     let rgba = resized.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
@@ -298,5 +311,23 @@ Video,0,"intro.mp4"
 
         let osu_none = "[Events]\n// no bg\nVideo,0,\"video.avi\"\n";
         assert_eq!(parse_osu_events_background(osu_none), None);
+    }
+
+    #[test]
+    fn computes_cover_uv_without_stretching() {
+        // 16:9 image inside wide 4:1 banner -> crop top/bottom (u = 0..1, v centered)
+        let uv_wide = compute_cover_uv(egui::vec2(1600.0, 900.0), egui::vec2(400.0, 100.0));
+        assert!((uv_wide.min.x - 0.0).abs() < 1e-4 && (uv_wide.max.x - 1.0).abs() < 1e-4);
+        assert!(uv_wide.min.y > 0.2 && uv_wide.max.y < 0.8);
+        assert!(((uv_wide.height() * 900.0) / 1600.0 - 0.25).abs() < 1e-3);
+
+        // 16:9 image inside square card -> crop left/right (v = 0..1, u centered)
+        let uv_sq = compute_cover_uv(egui::vec2(1600.0, 900.0), egui::vec2(200.0, 200.0));
+        assert!((uv_sq.min.y - 0.0).abs() < 1e-4 && (uv_sq.max.y - 1.0).abs() < 1e-4);
+        assert!(uv_sq.min.x > 0.2 && uv_sq.max.x < 0.8);
+
+        // Square image inside 16:9 banner -> crop top/bottom
+        let uv_banner = compute_cover_uv(egui::vec2(500.0, 500.0), egui::vec2(320.0, 180.0));
+        assert!((uv_banner.min.x - 0.0).abs() < 1e-4 && (uv_banner.height() - 180.0 / 320.0).abs() < 1e-3);
     }
 }

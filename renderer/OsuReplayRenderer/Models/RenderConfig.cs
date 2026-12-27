@@ -124,6 +124,9 @@ public sealed class RenderConfig
     [JsonPropertyName("show_results_screen")]
     public bool ShowResultsScreen { get; set; } = true;
 
+    [JsonPropertyName("results_screen_style")]
+    public string ResultsScreenStyle { get; set; } = "lazer"; // "lazer" or "stable"
+
     [JsonPropertyName("use_skinned_results_v2")]
     public bool UseSkinnedResultsV2 { get; set; } = true;
 

@@ -8,7 +8,7 @@
 
 ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接組み込み、**osu! リプレイ（`.osr`）を高画質動画へレンダリング**する Windows デスクトップツールです。モダンな **グラスモーフィズム Rust ベクター GUI（`eframe`/`egui`）** を備えています。
 
-## 主な機能（v2.0.0）
+## 主な機能（v2.1.0）
 
 ### 1. osu!lazer エンジン直結 & デュアルクライアント対応
 - **ゲーム内とピクセル単位で一致**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` を再利用し、球体/バー系スキン・ヒットライティング・動画/ストーリーボード背景・スキン対応リザルト画面 V2 を忠実に再現。
@@ -19,9 +19,11 @@
 
 ### 2. osu!lazer 風 3 階層ライブラリ & カバーアート表示
 - **`osu!lazer` / `osu!stable` 分離ブラウザー**：`osu!lazer`（`client.realm` 読み取り専用）と `osu!stable`（`osu!.db` / `scores.db` / `collection.db` / `Data/r/*.osr`）をゲーム起動中でもロックせず読み込み可能。
-- **非同期カバーアートキャッシュ**：拡張子なしの `osu!lazer` ハッシュ画像や `osu!stable` の `.osu` `[Events]` 背景（JPG/PNG/WebP/BMP）をバックグラウンドでデコードし、LRU テクスチャキャッシュで高速表示。
+- **比率適応カバーアート**：拡張子なしの `osu!lazer` ハッシュ画像や `osu!stable` の `.osu` `[Events]` 背景（JPG/PNG/WebP/BMP）をバックグラウンドでデコードし、`object-fit: cover` UV 描画（引き伸ばし・圧縮なし）と LRU テクスチャキャッシュで高速表示。
 - **3 階層ナビゲーション**：**譜面セット一覧（カバーアート + 難易度スペクトラム）→ 難易度一覧（ヒーローバナー + ステータスカード）→ ローカルスコア一覧**（全スコア表示も切替可能）。
 - **公式検索・フィルター構文**：`star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、除外 `-7k`、フレーズ検索、コレクション、並び替え、ワンクリック出力および複数選択一括キュー登録。
+- **パラメータ付き Mod 表示**：スコア一覧・リプレイ概要・オーバーレイ・リザルトでカスタムパラメータ（例：`DT(1.2x)`、`NC(1.35x)`、`HT(0.85x)`、`DA(AR9.5/OD9)`、`WU(1.0->1.5x)`、`RD(#1234)`）を表示し、略称（`mod=dt`）と数値（`mod=1.2x`）の双方で検索可能。
+- **2 種のリザルト画面スタイル**：**osu!lazer リザルト（V2/Classic）** と、スキン対応の本格 **osu!stable ランキング画面**（`ranking-panel` / `ranking-title` / ランク・判定画像 / パラメータ付き Mod / ヒットエラー分布 / UR / `applause` 音声）を切替可能。
 - **ローカルリーダーボード & アバター**：ローカルスコアと実プレイヤーアバター（`https://a.ppy.sh/{id}`）を取得・キャッシュしてゲーム内左側に表示。
 
 ### 3. 任意のアスペクト比・解像度
@@ -36,7 +38,14 @@
 
 ### 5. ドラッグ対応・アスペクト比適応 Tosu 風オーバーレイ
 - **7 種類のコミュニティスタイル**：`Argon Lazer`（デフォルト）、`Acrylic Pill`、`Tosu Minimal`、`Stream Dock`、`Sakura Glass`、`Neon Cyber`、`Clean Light`。
-- **5 つのリアルタイム指標**：段位・難易度バッジ、UR & ヒットエラーバー、リアルタイム PP & 色分け判定カウント、Strain 密度グラフ、KPS モニター。
+- **7 つのリアルタイム指標**：
+  - 段位・難易度バッジ（SunnyXxy Star-Rating-Rebirth + `osumania_map_analyser` RC/LN 段位・5 段階 `low`〜`high`・譜面傾向クラスタ/BPM/比率/SV/Vibro 判定）
+  - リアルタイム段位モニター（Live Dan：ガウス重み付き 90 パーセンタイル移動窓の RC/LN 段位推移とスパークライン）
+  - UR & ヒットエラーバー（符号付き平均オフセット・色分け判定窓）
+  - リアルタイム PP & 色分け判定カウント
+  - Strain 密度グラフ & プレイヘッド
+  - KPS モニター
+  - カスタマイズ可能なキーオーバーレイ（4K/7K/Std/Taiko プリセット・スクロール軌跡・キー別カウント・Live/Peak/Avg KPS）
 - **インタラクティブ・ドラッグ編集**：動画比率に同期したキャンバス上で直接ドラッグ配置（スナップガイド付、`Shift` で自由移動）、レイアウトプリセット（標準 / 9:16 縦 / Mania 左右対称 / 下部ドック）、**全体/背景カード（0% 透過可）/枠線/個別コンポーネントの透明度・角丸・拡大率**を細かく調整可能。
 
 ### 6. モダンなグラスモーフィズム Rust GUI
@@ -54,7 +63,7 @@
 
 ## クイックスタート（配布版）
 
-1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.0.0-win-x64.zip` をダウンロードして解凍します。
+1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.1.0-win-x64.zip` をダウンロードして解凍します。
 2. `osu_replay_studio.exe` を起動します。
 3. 3 階層ライブラリから直接出力・キュー追加・比較スロット（`#1–#8`）登録するか、`.osr` / `.osk` / `.osu` / `.osz` ファイルをウィンドウへドラッグ＆ドロップしてください。
 

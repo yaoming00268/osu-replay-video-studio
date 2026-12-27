@@ -17,12 +17,14 @@ const TOSU_THEMES: [(&str, &str); 7] = [
     ("clean_light", "晴空浅色 (Clean Light)"),
 ];
 
-const WIDGET_NAMES: [&str; 5] = [
+const WIDGET_NAMES: [&str; 7] = [
     "段位与难度",
     "UR 误差条",
     "实时 PP 判定",
     "难度密度曲线",
     "KPS 按键速率",
+    "实时段位监控",
+    "自定义键位显示",
 ];
 
 pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
@@ -69,11 +71,11 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             ui.label("快速自适应预设:");
                             if ui.small_button("默认均衡").clicked() {
                                 tosu.use_normalized_positions = true;
-                                tosu.dan_norm_x = 0.11; tosu.dan_norm_y = 0.11;
+                                tosu.dan_norm_x = 0.11; tosu.dan_norm_y = 0.22;
                                 tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.94;
                                 tosu.pp_norm_x = 0.89; tosu.pp_norm_y = 0.84;
                                 tosu.strain_norm_x = 0.11; tosu.strain_norm_y = 0.87;
-                                tosu.kps_norm_x = 0.91; tosu.kps_norm_y = 0.16;
+                                tosu.kps_norm_x = 0.91; tosu.kps_norm_y = 0.22;
                             }
                             if ui.small_button("竖屏 9:16 适配").clicked() {
                                 tosu.use_normalized_positions = true;
@@ -85,9 +87,9 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             }
                             if ui.small_button("Mania 左右对称").clicked() {
                                 tosu.use_normalized_positions = true;
-                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.12;
+                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.22;
                                 tosu.strain_norm_x = 0.12; tosu.strain_norm_y = 0.86;
-                                tosu.kps_norm_x = 0.88; tosu.kps_norm_y = 0.12;
+                                tosu.kps_norm_x = 0.88; tosu.kps_norm_y = 0.22;
                                 tosu.pp_norm_x = 0.88; tosu.pp_norm_y = 0.86;
                                 tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.94;
                             }
@@ -96,8 +98,8 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                                 tosu.strain_norm_x = 0.16; tosu.strain_norm_y = 0.93;
                                 tosu.ur_norm_x = 0.50; tosu.ur_norm_y = 0.93;
                                 tosu.pp_norm_x = 0.84; tosu.pp_norm_y = 0.93;
-                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.09;
-                                tosu.kps_norm_x = 0.90; tosu.kps_norm_y = 0.09;
+                                tosu.dan_norm_x = 0.12; tosu.dan_norm_y = 0.22;
+                                tosu.kps_norm_x = 0.90; tosu.kps_norm_y = 0.22;
                             }
                         });
 
@@ -190,11 +192,30 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
 
             // Individual Plugin Cards (2-column adaptive grid)
             let render_col_a = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
-                widgets::glass_card(ui, pal, "1. 谱面段位与难度面板 (Dan & Difficulty)", theme::ACCENT_PINK, |ui| {
+                widgets::glass_card(ui, pal, "1. 谱面段位与难度面板 (Dan, LN Dan & Pattern Analysis)", theme::ACCENT_PINK, |ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut tosu.show_dan_difficulty, "显示段位/星级/BPM/NPS/四维面板");
+                        ui.checkbox(&mut tosu.show_dan_difficulty, "显示段位/星级/BPM/NPS/键型面板");
                         if ui.small_button("选中定位").clicked() { *sel = 0; }
                     });
+                    ui.add_enabled_ui(tosu.show_dan_difficulty, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut tosu.show_ln_dan, "显示 LN 段位 (4K/6K/7K LN Dan)");
+                            ui.add_enabled(
+                                tosu.show_ln_dan,
+                                egui::Checkbox::new(&mut tosu.always_show_ln_dan, "始终显示 LN 段位 (低 LN 占比也显示)"),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut tosu.show_pattern_analysis, "显示键型分析 (RC/LN 键型与 BPM 占比)");
+                            ui.checkbox(&mut tosu.show_sunny_sr, "显示 SunnyXxy 社区星数 (SSR / LN★)");
+                            ui.checkbox(&mut tosu.extended_dan_range, "扩展段位范围 (Extended)");
+                        });
+                    });
+                    ui.label(
+                        RichText::new("算法来源：SunnyXxy Star-Rating-Rebirth + 社区开源 osumania_map_analyser（支持 4K/6K/7K RC/LN 段位、5 档难度程度 low~high、键型聚类与 SV/Vibro 识别）。")
+                            .size(11.0)
+                            .color(pal.text_muted),
+                    );
                     render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity);
                     ui.horizontal(|ui| {
                         ui.label("自定义段位文字:");
@@ -202,8 +223,8 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut custom)
-                                    .hint_text("留空=自动识别 (如 10th Dan / Beta)")
-                                    .desired_width(210.0),
+                                    .hint_text("留空=社区算法自动识别 (如 Reform 10 mid/high || LN 8 high)")
+                                    .desired_width(240.0),
                             )
                             .changed()
                         {
@@ -232,6 +253,31 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                     });
                     render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity);
                 });
+
+                ui.add_space(8.0);
+
+                widgets::glass_card(ui, pal, "6. 实时段位监控 (Live Dan)", theme::ACCENT_CYAN, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut tosu.show_live_dan, "显示全曲实时 RC/LN 段位与难度走势");
+                        if ui.small_button("选中定位").clicked() { *sel = 5; }
+                    });
+                    ui.add_enabled_ui(tosu.show_live_dan, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("滑动窗口:");
+                            ui.add(
+                                egui::Slider::new(&mut tosu.live_dan_window_seconds, 2.0..=12.0)
+                                    .fixed_decimals(1)
+                                    .suffix(" 秒"),
+                            );
+                        });
+                    });
+                    ui.label(
+                        RichText::new("按窗口内加权第 90 百分位 Sunny 难度实时映射段位，支持 sparkline 播放指针。")
+                            .size(11.0)
+                            .color(pal.text_muted),
+                    );
+                    render_norm_controls(ui, "live_dan", &mut tosu.live_dan_norm_x, &mut tosu.live_dan_norm_y, &mut tosu.live_dan_opacity);
+                });
             };
 
             let render_col_b = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
@@ -252,6 +298,45 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         if ui.small_button("选中定位").clicked() { *sel = 3; }
                     });
                     render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity);
+                });
+
+                ui.add_space(8.0);
+
+                widgets::glass_card(ui, pal, "7. 自定义键位与 KPS 显示 (Key Overlay)", theme::ACCENT_PINK, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut tosu.show_key_overlay_widget, "启用自定义键位与滚动按键轨迹组件");
+                        if ui.small_button("选中定位").clicked() { *sel = 6; }
+                    });
+                    ui.add_enabled_ui(tosu.show_key_overlay_widget, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("键位标签:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut tosu.key_overlay_keys)
+                                    .hint_text("逗号或空格分隔，如 D,F,J,K")
+                                    .desired_width(180.0),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("预设:");
+                            for (lbl, preset) in [
+                                ("4K DFJK", "D,F,J,K"),
+                                ("4K ASKL", "A,S,K,L"),
+                                ("4K ZX./", "Z,X,.,/"),
+                                ("7K SDF SPC JKL", "S,D,F,SPC,J,K,L"),
+                                ("Std ZX", "Z,X"),
+                                ("Taiko DFJK", "D,F,J,K"),
+                            ] {
+                                if ui.small_button(lbl).clicked() {
+                                    tosu.key_overlay_keys = preset.to_string();
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut tosu.key_overlay_show_trails, "滚动按键轨迹");
+                            ui.checkbox(&mut tosu.key_overlay_show_kps, "显示 Live/Peak/Avg KPS 与总数");
+                        });
+                    });
+                    render_norm_controls(ui, "key_ov", &mut tosu.key_overlay_norm_x, &mut tosu.key_overlay_norm_y, &mut tosu.key_overlay_opacity);
                 });
             };
 

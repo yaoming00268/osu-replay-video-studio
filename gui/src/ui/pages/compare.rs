@@ -368,8 +368,17 @@ fn render_slot_editor_card(
             ui.checkbox(&mut slot.show_leaderboard, "排行榜");
             ui.checkbox(&mut slot.auto_skip_intro, "跳过前奏");
             ui.checkbox(&mut slot.show_results_screen, "结算界面");
-            ui.checkbox(&mut slot.use_skinned_results_v2, "皮肤化结算V2");
         });
+        if slot.show_results_screen {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("结算风格:");
+                ui.selectable_value(&mut slot.results_screen_style, "lazer".to_string(), "osu!lazer");
+                ui.selectable_value(&mut slot.results_screen_style, "stable".to_string(), "osu!stable");
+                if slot.results_screen_style != "stable" {
+                    ui.checkbox(&mut slot.use_skinned_results_v2, "皮肤化结算V2");
+                }
+            });
+        }
 
         ui.separator();
 

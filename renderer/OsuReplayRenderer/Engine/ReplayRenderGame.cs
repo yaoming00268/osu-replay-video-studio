@@ -209,6 +209,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     private BackgroundScreenStack backgroundStack = null!;
     private Container overlayLayer = null!;
     private TosuOverlayContainer? tosuOverlay;
+    private StableResultsOverlay? stableResultsOverlay;
+    private ReplayKeyTimeline? keyTimeline;
     private MusicController musicController = null!;
     private BeatmapDifficultyCache difficultyCache = null!;
     private UserStatisticsWatcher statisticsWatcher = null!;
@@ -490,6 +492,11 @@ public sealed partial class ReplayRenderGame : OsuGameBase
 
         PopulateLocalLeaderboardAndAvatars(rulesetInfo, workingBeatmap.BeatmapInfo, decodedScore.ScoreInfo);
 
+        int keyCount = rulesetId == 3
+            ? Math.Clamp((int)Math.Round(workingBeatmap.BeatmapInfo.Difficulty.CircleSize), 1, 18)
+            : 4;
+        keyTimeline = ReplayKeyTimeline.FromScore(decodedScore, rulesetId, keyCount);
+
         // Mount optional tosu-style overlay plugins / comparison corner banner
         if ((config.TosuOverlay != null && config.TosuOverlay.Enabled) ||
             !string.IsNullOrWhiteSpace(config.ComparisonLabel))
@@ -503,14 +510,16 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                     rulesetInst,
                     decodedScore.ScoreInfo.Mods,
                     resolvedBeatmap.Summary,
-                    overlayCfg.CustomDanLabel);
+                    overlayCfg.CustomDanLabel,
+                    overlayCfg);
 
                 tosuOverlay = new TosuOverlayContainer(
                     overlayCfg,
                     analysis,
                     rulesetInst,
                     decodedScore.ScoreInfo.Mods,
-                    config.ComparisonLabel);
+                    config.ComparisonLabel,
+                    keyTimeline);
                 overlayLayer.Clear();
                 overlayLayer.Add(tosuOverlay);
                 IpcReporter.Status("overlay",
@@ -720,9 +729,16 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 replayPlayer != null &&
                 decodedScore != null)
             {
-                replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
-                Phase = RenderLifecyclePhase.TransitioningToResults;
-                IpcReporter.Status("results", "Transitioning to skinned results screen...");
+                if (UseStableResultsStyle)
+                {
+                    ShowStableResultsScreen(videoTimeMs);
+                }
+                else
+                {
+                    replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
+                    Phase = RenderLifecyclePhase.TransitioningToResults;
+                    IpcReporter.Status("results", "Transitioning to skinned results screen...");
+                }
                 return;
             }
 
@@ -731,8 +747,15 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 if (config.ShowResultsScreen && replayPlayer != null && decodedScore != null)
                 {
-                    replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
-                    Phase = RenderLifecyclePhase.TransitioningToResults;
+                    if (UseStableResultsStyle)
+                    {
+                        ShowStableResultsScreen(videoTimeMs);
+                    }
+                    else
+                    {
+                        replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
+                        Phase = RenderLifecyclePhase.TransitioningToResults;
+                    }
                 }
                 else
                 {
@@ -743,10 +766,17 @@ public sealed partial class ReplayRenderGame : OsuGameBase
 
             if (currentScreen is ResultsScreen || currentScreen is SoloResultsScreenV2)
             {
-                Phase = RenderLifecyclePhase.ShowingResults;
-                resultsShownAtVideoMs = videoTimeMs;
-                if (tosuOverlay != null) tosuOverlay.Alpha = 0;
-                IpcReporter.Status("results", "Rendering skinned results screen...");
+                if (UseStableResultsStyle)
+                {
+                    ShowStableResultsScreen(videoTimeMs);
+                }
+                else
+                {
+                    Phase = RenderLifecyclePhase.ShowingResults;
+                    resultsShownAtVideoMs = videoTimeMs;
+                    if (tosuOverlay != null) tosuOverlay.Alpha = 0;
+                    IpcReporter.Status("results", "Rendering skinned results screen...");
+                }
                 return;
             }
 
@@ -755,6 +785,10 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 if (!config.ShowResultsScreen)
                 {
                     Phase = RenderLifecyclePhase.Finished;
+                }
+                else if (UseStableResultsStyle)
+                {
+                    ShowStableResultsScreen(videoTimeMs);
                 }
                 else
                 {
@@ -766,9 +800,16 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         {
             if (currentScreen is ResultsScreen || currentScreen is SoloResultsScreenV2)
             {
-                Phase = RenderLifecyclePhase.ShowingResults;
-                resultsShownAtVideoMs = videoTimeMs;
-                IpcReporter.Status("results", "Rendering skinned results screen...");
+                if (UseStableResultsStyle)
+                {
+                    ShowStableResultsScreen(videoTimeMs);
+                }
+                else
+                {
+                    Phase = RenderLifecyclePhase.ShowingResults;
+                    resultsShownAtVideoMs = videoTimeMs;
+                    IpcReporter.Status("results", "Rendering skinned results screen...");
+                }
             }
         }
         else if (Phase == RenderLifecyclePhase.ShowingResults)
@@ -779,6 +820,53 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 Phase = RenderLifecyclePhase.Finished;
             }
         }
+    }
+
+    private bool UseStableResultsStyle =>
+        string.Equals(config.ResultsScreenStyle, "stable", StringComparison.OrdinalIgnoreCase);
+
+    private void ShowStableResultsScreen(double videoTimeMs)
+    {
+        if (stableResultsOverlay != null || decodedScore == null)
+            return;
+
+        Phase = RenderLifecyclePhase.ShowingResults;
+        resultsShownAtVideoMs = videoTimeMs;
+
+        screenStack.Alpha = 0f;
+        if (tosuOverlay != null)
+            tosuOverlay.Alpha = 0f;
+
+        double ur = tosuOverlay?.CurrentUnstableRate ?? 0.0;
+        double meanErr = tosuOverlay?.CurrentMeanErrorMs ?? 0.0;
+        IReadOnlyList<double> hitErrs = tosuOverlay?.HitErrorsSnapshot ?? Array.Empty<double>();
+        string[] fmtMods = ModDisplayFormatter.FormatOsuMods(decodedScore.ScoreInfo.Mods);
+
+        Texture? bgTex = null;
+        try { bgTex = workingBeatmap?.GetBackground(); } catch { }
+
+        stableResultsOverlay = new StableResultsOverlay(
+            SkinManager,
+            decodedScore.ScoreInfo,
+            resolvedBeatmap.Summary,
+            fmtMods,
+            ur,
+            meanErr,
+            hitErrs,
+            bgTex,
+            config.BackgroundDim);
+
+        overlayLayer.Add(stableResultsOverlay);
+        stableResultsOverlay.PlayAppearAnimation();
+
+        try
+        {
+            var applause = SkinManager.GetSample(new osu.Game.Audio.SampleInfo("applause"));
+            applause?.Play();
+        }
+        catch { }
+
+        IpcReporter.Status("results", "Rendering osu!stable skinned results screen...");
     }
 
     private static string PackDirectoryToTempOsk(string folderPath)

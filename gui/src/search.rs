@@ -572,7 +572,12 @@ fn eval_score_token(
                 if val == "nm" || val == "nomod" || val == "none" {
                     sc.mods.is_empty()
                 } else {
-                    sc.mods.iter().any(|m| m.eq_ignore_ascii_case(val))
+                    sc.mods.iter().any(|m| {
+                        let base = m.split('(').next().unwrap_or(m);
+                        base.eq_ignore_ascii_case(val)
+                            || m.eq_ignore_ascii_case(val)
+                            || m.to_lowercase().contains(&val.to_lowercase())
+                    })
                 }
             }
             "player" | "user" => sc.player_name.to_lowercase().contains(val),
@@ -1036,5 +1041,38 @@ mod tests {
         f.sort_descending = false;
         let res = filter_scores(&scores, &maps, &f, None);
         assert_eq!(res, vec![1, 0]);
+    }
+
+    #[test]
+    fn test_parameterized_mod_filter() {
+        let maps = sample_beatmaps();
+        let scores = vec![LibraryScoreItem {
+            score_id: "s_param".into(),
+            source: "lazer".into(),
+            beatmap_md5: "aaaa1111".into(),
+            mode: 3,
+            mode_name: "osu!mania".into(),
+            player_name: "Tester".into(),
+            total_score: 950_000,
+            accuracy: 98.5,
+            grade: "S".into(),
+            mods: vec!["DT(1.2x)".into(), "DA(AR9.5/OD9)".into()],
+            ..Default::default()
+        }];
+
+        let mut f = LibraryFilterState {
+            query: "mod=dt".into(),
+            ..Default::default()
+        };
+        assert_eq!(filter_scores(&scores, &maps, &f, None), vec![0]);
+
+        f.query = "mod=1.2x".into();
+        assert_eq!(filter_scores(&scores, &maps, &f, None), vec![0]);
+
+        f.query = "mod=da".into();
+        assert_eq!(filter_scores(&scores, &maps, &f, None), vec![0]);
+
+        f.query = "mod=ht".into();
+        assert!(filter_scores(&scores, &maps, &f, None).is_empty());
     }
 }

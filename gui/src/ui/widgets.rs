@@ -654,25 +654,53 @@ pub fn draw_tosu_layout_preview(
     let base_scale = (cw.min(ch) / 360.0).clamp(0.45, 1.45) * (cfg.scale.clamp(0.5, 1.8) as f32);
     let free_move = ui.input(|i| i.modifiers.shift);
 
-    struct WidgetSpec {
+    struct WidgetSpec<'a> {
         idx: usize,
         enabled: bool,
         w: f32,
         h: f32,
         accent: Color32,
-        title: &'static str,
-        sub: &'static str,
+        title: &'a str,
+        sub: &'a str,
         norm_x: f32,
         norm_y: f32,
         opacity: f32,
     }
 
+    let dan_title: &'static str = if cfg.show_ln_dan {
+        "REFORM 10 M/H · LN 8 H"
+    } else {
+        "REFORM 10 M/H · 4K RC"
+    };
+    let dan_sub: &'static str = if cfg.show_pattern_analysis && cfg.show_sunny_sr {
+        "SSR 6.62 · Chordjacks 138BPM"
+    } else if cfg.show_pattern_analysis {
+        "Chordjacks 52% · JS 28%"
+    } else if cfg.show_sunny_sr {
+        "★6.42 · SSR 6.62 · 4K"
+    } else {
+        "★6.42 · BPM 160 · 4K"
+    };
+    let dan_box_w = if cfg.show_pattern_analysis || cfg.show_ln_dan { 148.0 } else { 122.0 };
+    let dan_box_h = if cfg.show_pattern_analysis { 44.0 } else { 36.0 };
+
+    let key_preview_sub: String = {
+        let k = cfg.key_overlay_keys.trim();
+        if k.is_empty() {
+            "D F J K".to_string()
+        } else {
+            k.replace(',', " ")
+        }
+    };
+
     let specs = [
-        WidgetSpec { idx: 0, enabled: cfg.show_dan_difficulty, w: 122.0, h: 36.0, accent: accent_a, title: "DAN Beta  ★7.01", sub: "BPM 160 · 4K", norm_x: cfg.dan_norm_x, norm_y: cfg.dan_norm_y, opacity: cfg.dan_opacity as f32 },
+        WidgetSpec { idx: 0, enabled: cfg.show_dan_difficulty, w: dan_box_w, h: dan_box_h, accent: accent_a, title: dan_title, sub: dan_sub, norm_x: cfg.dan_norm_x, norm_y: cfg.dan_norm_y, opacity: cfg.dan_opacity as f32 },
         WidgetSpec { idx: 1, enabled: cfg.show_ur_overlay, w: 136.0, h: 34.0, accent: accent_b, title: "UR 68.42 · -1.2ms", sub: "──|══●══|──", norm_x: cfg.ur_norm_x, norm_y: cfg.ur_norm_y, opacity: cfg.ur_opacity as f32 },
         WidgetSpec { idx: 2, enabled: cfg.show_pp_counter, w: 132.0, h: 38.0, accent: theme::ACCENT_GREEN, title: "418 pp  FC 462", sub: "●300 ●100 ●M", norm_x: cfg.pp_norm_x, norm_y: cfg.pp_norm_y, opacity: cfg.pp_opacity as f32 },
         WidgetSpec { idx: 3, enabled: cfg.show_strain_graph, w: 118.0, h: 34.0, accent: theme::ACCENT_VIOLET, title: "STRAIN · Peak 24", sub: "▃▅▇█▆▄▅▇█", norm_x: cfg.strain_norm_x, norm_y: cfg.strain_norm_y, opacity: cfg.strain_opacity as f32 },
         WidgetSpec { idx: 4, enabled: cfg.show_kps_counter, w: 86.0, h: 30.0, accent: theme::ACCENT_AMBER, title: "18.4 KPS", sub: "Peak 26.0", norm_x: cfg.kps_norm_x, norm_y: cfg.kps_norm_y, opacity: cfg.kps_opacity as f32 },
+        WidgetSpec { idx: 5, enabled: cfg.show_live_dan, w: 122.0, h: 36.0, accent: theme::ACCENT_CYAN, title: "LIVE DAN · 10 M/H", sub: "LIVE 6.52★ ▃▅▇█", norm_x: cfg.live_dan_norm_x, norm_y: cfg.live_dan_norm_y, opacity: cfg.live_dan_opacity as f32 },
+        WidgetSpec { idx: 6, enabled: cfg.show_key_overlay_widget, w: 108.0, h: 42.0, accent: accent_a, title: "KEY OVERLAY", sub: &key_preview_sub, norm_x: cfg.key_overlay_norm_x, norm_y: cfg.key_overlay_norm_y, opacity: cfg.key_overlay_opacity as f32 },
     ];
 
     let mut snap_x: Option<f32> = None;
@@ -708,7 +736,7 @@ pub fn draw_tosu_layout_preview(
                         snap_x = Some(sx);
                     }
                 }
-                for sy in [0.11_f32, 0.50, 0.88, 0.94] {
+                for sy in [0.22_f32, 0.50, 0.88, 0.94] {
                     if (ny - sy).abs() < 0.022 {
                         ny = sy;
                         snap_y = Some(sy);
@@ -721,6 +749,8 @@ pub fn draw_tosu_layout_preview(
                 2 => { cfg.pp_norm_x = nx; cfg.pp_norm_y = ny; }
                 3 => { cfg.strain_norm_x = nx; cfg.strain_norm_y = ny; }
                 4 => { cfg.kps_norm_x = nx; cfg.kps_norm_y = ny; }
+                5 => { cfg.live_dan_norm_x = nx; cfg.live_dan_norm_y = ny; }
+                6 => { cfg.key_overlay_norm_x = nx; cfg.key_overlay_norm_y = ny; }
                 _ => {}
             }
             cfg.use_normalized_positions = true;

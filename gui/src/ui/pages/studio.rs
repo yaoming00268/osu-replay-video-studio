@@ -285,10 +285,25 @@ fn render_gameplay_visual_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &
             ui.checkbox(&mut app.config.show_leaderboard, "本地排行榜+头像");
             ui.checkbox(&mut app.config.auto_skip_intro, "跳过前奏");
             ui.checkbox(&mut app.config.show_results_screen, "导出结算界面");
-            ui.checkbox(&mut app.config.use_skinned_results_v2, "皮肤化结算 V2");
         });
 
         if app.config.show_results_screen {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("结算界面风格:");
+                ui.selectable_value(
+                    &mut app.config.results_screen_style,
+                    "lazer".to_string(),
+                    "osu!lazer 结算",
+                );
+                ui.selectable_value(
+                    &mut app.config.results_screen_style,
+                    "stable".to_string(),
+                    "osu!stable 结算",
+                );
+                if app.config.results_screen_style != "stable" {
+                    ui.checkbox(&mut app.config.use_skinned_results_v2, "皮肤化结算 V2");
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label("结算界面停留:");
                 ui.add(

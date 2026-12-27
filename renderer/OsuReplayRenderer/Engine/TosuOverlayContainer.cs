@@ -15,6 +15,8 @@ using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Screens.Play;
+using OsuReplayRenderer.DataSources;
+using OsuReplayRenderer.Engine.Mania;
 using OsuReplayRenderer.Models;
 using osuTK;
 using osuTK.Graphics;
@@ -34,6 +36,7 @@ namespace OsuReplayRenderer.Engine
         private readonly Ruleset ruleset;
         private readonly IReadOnlyList<Mod> mods;
         private readonly string? comparisonLabel;
+        private readonly ReplayKeyTimeline? keyTimeline;
         private readonly OverlayThemePalette theme;
 
         // ScoreProcessor reflection hook state
@@ -81,6 +84,7 @@ namespace OsuReplayRenderer.Engine
         private float lastDrawWidth = -1f;
         private float lastDrawHeight = -1f;
         private float currentBaseScale = 1f;
+        private readonly Dictionary<WidgetCard, float> lastCardHeights = new();
 
         // Widget containers
         private readonly List<WidgetSlot> widgetSlots = new();
@@ -89,6 +93,20 @@ namespace OsuReplayRenderer.Engine
         private WidgetCard? ppCard;
         private WidgetCard? strainCard;
         private WidgetCard? kpsCard;
+        private WidgetCard? liveDanCard;
+        private WidgetCard? keyOverlayCard;
+
+        // Read-only telemetry snapshots for StableResultsOverlay
+        public double CurrentUnstableRate => ComputeUnstableRate(out _, out _);
+        public double CurrentMeanErrorMs
+        {
+            get
+            {
+                ComputeUnstableRate(out double m, out _);
+                return m;
+            }
+        }
+        public IReadOnlyList<double> HitErrorsSnapshot => hitErrors.Select(e => e.OffsetMs).ToList();
 
         // PP widget controls
         private SpriteText? ppValueText;
@@ -133,12 +151,42 @@ namespace OsuReplayRenderer.Engine
         private float kpsBarCurrentRatio;
         private double kpsBarPeakRatio;
 
+        // Live Dan widget controls (Widget #6)
+        private SpriteText? liveDanRcBadgeText;
+        private Box? liveDanRcBadgeBg;
+        private SpriteText? liveDanRcDegText;
+        private Box? liveDanRcDegBg;
+        private CircularContainer? liveDanRcDegPill;
+        private SpriteText? liveDanLnText;
+        private CircularContainer? liveDanLnPill;
+        private SpriteText? liveDanSrText;
+        private SpriteText? liveDanPeakText;
+        private Box[]? liveDanProgressSegs;
+        private readonly List<Box> liveDanSparkBars = new();
+        private Box? liveDanPlayhead;
+        private int lastLiveDanSampleIdx = -2;
+        private double liveDanSparkPeakSr = 1.0;
+
+        // User Key Overlay widget controls (Widget #7)
+        private KeyCapVisual[]? keyCaps;
+        private SpriteText? keyOverlayLiveKpsText;
+        private SpriteText? keyOverlayPeakKpsText;
+        private SpriteText? keyOverlayAvgKpsText;
+        private SpriteText? keyOverlayTotalText;
+        private double keyOverlayPeakKps;
+        private readonly List<KeyPressSpan> keyTrailScratch = new(32);
+        private const double KeyTrailWindowMs = 1400.0;
+        private const float KeyTrailHeight = 68f;
+        private const int MaxTrailsPerLane = 20;
+
         // Base unscaled reference sizes
         private const float DanWidth = 286f;
+        private const float DanManiaWidth = 342f;
         private const float UrWidth = 308f;
         private const float PpWidth = 286f;
         private const float StrainWidth = 310f;
         private const float KpsWidth = 178f;
+        private const float LiveDanWidth = 248f;
         private const float SafeScreenMargin = 14f;
         private const float MaxWidthFraction = 0.90f;
 
@@ -150,13 +198,15 @@ namespace OsuReplayRenderer.Engine
             BeatmapAnalysisInfo analysis,
             Ruleset ruleset,
             IReadOnlyList<Mod> mods,
-            string? comparisonLabel = null)
+            string? comparisonLabel = null,
+            ReplayKeyTimeline? keyTimeline = null)
         {
             this.cfg = cfg ?? throw new ArgumentNullException(nameof(cfg));
             this.analysis = analysis ?? throw new ArgumentNullException(nameof(analysis));
             this.ruleset = ruleset ?? throw new ArgumentNullException(nameof(ruleset));
             this.mods = mods ?? Array.Empty<Mod>();
             this.comparisonLabel = string.IsNullOrWhiteSpace(comparisonLabel) ? null : comparisonLabel.Trim();
+            this.keyTimeline = keyTimeline;
 
             theme = ResolveTheme(this.cfg.Theme);
 
@@ -243,10 +293,24 @@ namespace OsuReplayRenderer.Engine
             // Preserve user's normalized alpha cleanly (avoid double-fading text when CardBgOpacity is low)
             Alpha = Clamp01((float)cfg.Opacity);
 
-            // Detect DrawWidth/DrawHeight changes and apply aspect-ratio adaptive layout
+            // Detect DrawWidth/DrawHeight OR auto-sized card height changes and apply aspect-ratio adaptive layout
             if (DrawWidth > 1f && DrawHeight > 1f)
             {
-                if (Math.Abs(DrawWidth - lastDrawWidth) > 0.5f || Math.Abs(DrawHeight - lastDrawHeight) > 0.5f)
+                bool layoutDirty = Math.Abs(DrawWidth - lastDrawWidth) > 0.5f || Math.Abs(DrawHeight - lastDrawHeight) > 0.5f;
+                if (!layoutDirty)
+                {
+                    foreach (var slot in widgetSlots)
+                    {
+                        float h = slot.Card.DrawHeight;
+                        if (h > 1f && (!lastCardHeights.TryGetValue(slot.Card, out float prevH) || Math.Abs(h - prevH) > 0.5f))
+                        {
+                            layoutDirty = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (layoutDirty)
                 {
                     lastDrawWidth = DrawWidth;
                     lastDrawHeight = DrawHeight;
@@ -281,9 +345,11 @@ namespace OsuReplayRenderer.Engine
             displayedMeanError += (meanErr - displayedMeanError) * lerpFactor;
 
             UpdatePpWidget();
-            UpdateUrWidget(stdDev, meanErr);
+            UpdateUrWidget(stdDev);
             UpdateStrainWidget();
             UpdateKpsWidget(fastLerp);
+            UpdateLiveDanWidget();
+            UpdateKeyOverlayWidget();
         }
 
         protected override void Dispose(bool isDisposing)
@@ -672,8 +738,11 @@ namespace OsuReplayRenderer.Engine
 
             if (cfg.ShowDanDifficulty)
             {
-                danCard = BuildDanWidget();
-                AddWidget(danCard, DanWidth, cfg.DanPosition, cfg.DanOffsetX, cfg.DanOffsetY, cfg.DanNormX, cfg.DanNormY, cfg.DanOpacity);
+                float danW = analysis.IsMania && (cfg.ShowPatternAnalysis || cfg.ShowLnDan || cfg.ShowSunnySr)
+                    ? DanManiaWidth
+                    : DanWidth;
+                danCard = BuildDanWidget(danW);
+                AddWidget(danCard, danW, cfg.DanPosition, cfg.DanOffsetX, cfg.DanOffsetY, cfg.DanNormX, cfg.DanNormY, cfg.DanOpacity);
             }
 
             if (cfg.ShowUrOverlay)
@@ -698,6 +767,19 @@ namespace OsuReplayRenderer.Engine
             {
                 kpsCard = BuildKpsWidget();
                 AddWidget(kpsCard, KpsWidth, cfg.KpsPosition, cfg.KpsOffsetX, cfg.KpsOffsetY, cfg.KpsNormX, cfg.KpsNormY, cfg.KpsOpacity);
+            }
+
+            if (cfg.ShowLiveDan)
+            {
+                liveDanCard = BuildLiveDanWidget();
+                AddWidget(liveDanCard, LiveDanWidth, "CenterLeft", 24f, 0f, cfg.LiveDanNormX, cfg.LiveDanNormY, cfg.LiveDanOpacity);
+            }
+
+            if (cfg.ShowKeyOverlayWidget && keyTimeline != null && keyTimeline.KeyCount > 0)
+            {
+                float koW = Math.Clamp(keyTimeline.KeyCount * 46f + 24f, 152f, 390f);
+                keyOverlayCard = BuildKeyOverlayWidget(koW, keyTimeline);
+                AddWidget(keyOverlayCard, koW, "CenterRight", -24f, 0f, cfg.KeyOverlayNormX, cfg.KeyOverlayNormY, cfg.KeyOverlayOpacity);
             }
         }
 
@@ -725,68 +807,170 @@ namespace OsuReplayRenderer.Engine
             return new WidgetCard(width, corner, bgAlpha, borderAlpha, theme);
         }
 
-        // 1) DAN / DIFFICULTY CARD: colored badge pill + star pill + mod badges
-        private WidgetCard BuildDanWidget()
+        // 1) DAN / DIFFICULTY CARD: Mania RC/LN Dan + Degree + Sunny SR + Pattern Analysis (or Standard tier badge)
+        private WidgetCard BuildDanWidget(float cardWidth)
         {
-            var card = CreateCardShell(DanWidth);
+            var card = CreateCardShell(cardWidth);
 
-            string danText = !string.IsNullOrWhiteSpace(cfg.CustomDanLabel)
-                ? cfg.CustomDanLabel.Trim()
-                : (!string.IsNullOrWhiteSpace(analysis.DanLabel) ? analysis.DanLabel.Trim() : "UNRANKED");
+            bool hasCustomDan = !string.IsNullOrWhiteSpace(cfg.CustomDanLabel);
+            bool isManiaRich = analysis.IsMania && !hasCustomDan && !string.IsNullOrWhiteSpace(analysis.RcDanLabel);
 
-            string patternTag = analysis.PatternTag?.Trim() ?? string.Empty;
             double sr = analysis.ModdedStarRating;
             Color4 starColor = GetStarRatingColor(sr);
-            Color4 danBadgeColor = GetDanBadgeColor(danText, theme);
 
             var topBadges = new FillFlowContainer
             {
                 RelativeSizeAxes = Axes.X,
                 AutoSizeAxes = Axes.Y,
-                Direction = FillDirection.Horizontal,
-                Spacing = new Vector2(6f, 4f),
-                Children = new Drawable[]
-                {
-                    CreatePillBadge(danText.ToUpperInvariant(), danBadgeColor, GetReadableTextOn(danBadgeColor), 12f, true),
-                    CreatePillBadge($"★ {sr:0.00}", WithAlpha(starColor, theme.IsLight ? 0.20f : 0.24f), theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f), 11.5f, true, WithAlpha(starColor, 0.55f))
-                }
+                Direction = FillDirection.Full,
+                Spacing = new Vector2(5f, 4f)
             };
 
-            if (!string.IsNullOrEmpty(patternTag))
+            if (isManiaRich)
             {
-                topBadges.Add(CreatePillBadge(
-                    patternTag,
-                    WithAlpha(theme.AccentSecondary, theme.IsLight ? 0.16f : 0.20f),
-                    theme.IsLight ? Darken(theme.AccentSecondary, 0.30f) : Brighten(theme.AccentSecondary, 0.25f),
-                    10.5f,
-                    false));
+                // RC Dan base + difficulty degree pill (e.g. REFORM 10 · MID-HIGH)
+                string rcBase = !string.IsNullOrWhiteSpace(analysis.RcDanBase) ? analysis.RcDanBase : analysis.RcDanLabel;
+                string rcDeg = ManiaDanIntervals.FormatDegreeShort(analysis.RcDanDegree);
+                Color4 rcBadgeCol = GetDanBadgeColor(analysis.RcDanLabel, theme);
+                topBadges.Add(CreatePillBadge(rcBase.ToUpperInvariant(), rcBadgeCol, GetReadableTextOn(rcBadgeCol), 11.5f, true));
+
+                if (!string.IsNullOrEmpty(rcDeg))
+                {
+                    Color4 degCol = GetDegreeBadgeColor(analysis.RcDanDegree);
+                    topBadges.Add(CreatePillBadge(
+                        rcDeg,
+                        WithAlpha(degCol, theme.IsLight ? 0.18f : 0.25f),
+                        theme.IsLight ? Darken(degCol, 0.35f) : Brighten(degCol, 0.28f),
+                        10f,
+                        true,
+                        WithAlpha(degCol, 0.55f)));
+                }
+
+                // LN Dan badge + degree pill (4K/6K/7K LN Dan)
+                bool showLn = cfg.ShowLnDan && analysis.ShowLnDan && !string.IsNullOrWhiteSpace(analysis.LnDanLabel);
+                if (showLn)
+                {
+                    string lnBase = !string.IsNullOrWhiteSpace(analysis.LnDanBase) ? analysis.LnDanBase : analysis.LnDanLabel;
+                    string lnDeg = ManiaDanIntervals.FormatDegreeShort(analysis.LnDanDegree);
+                    string lnDisplay = string.IsNullOrEmpty(lnDeg)
+                        ? lnBase.ToUpperInvariant()
+                        : $"{lnBase.ToUpperInvariant()} · {lnDeg}";
+                    Color4 lnCol = Hex("#06B6D4");
+                    topBadges.Add(CreatePillBadge(
+                        lnDisplay,
+                        WithAlpha(lnCol, theme.IsLight ? 0.18f : 0.28f),
+                        theme.IsLight ? Darken(lnCol, 0.40f) : Brighten(lnCol, 0.35f),
+                        10.5f,
+                        true,
+                        WithAlpha(lnCol, 0.65f)));
+                }
+
+                // ModeTag capsule (4K RC / LN / HB / Mix) + SV / VIBRO flags
+                if (!string.IsNullOrWhiteSpace(analysis.ModeTag))
+                {
+                    Color4 modeCol = GetModeTagColor(analysis.ModeTag);
+                    topBadges.Add(CreatePillBadge(
+                        $"{analysis.KeyCount}K {analysis.ModeTag}",
+                        WithAlpha(modeCol, theme.IsLight ? 0.16f : 0.22f),
+                        theme.IsLight ? Darken(modeCol, 0.32f) : Brighten(modeCol, 0.25f),
+                        10f,
+                        true,
+                        WithAlpha(modeCol, 0.45f)));
+                }
+
+                if (analysis.HasSv)
+                {
+                    Color4 svCol = Hex("#F59E0B");
+                    topBadges.Add(CreatePillBadge("SV", WithAlpha(svCol, 0.22f), theme.IsLight ? Darken(svCol, 0.35f) : Brighten(svCol, 0.25f), 9.5f, true, WithAlpha(svCol, 0.55f)));
+                }
+
+                if (analysis.IsVibro)
+                {
+                    Color4 vibCol = Hex("#F43F5E");
+                    topBadges.Add(CreatePillBadge("VIBRO", WithAlpha(vibCol, 0.22f), theme.IsLight ? Darken(vibCol, 0.35f) : Brighten(vibCol, 0.25f), 9.5f, true, WithAlpha(vibCol, 0.55f)));
+                }
+            }
+            else
+            {
+                string danText = hasCustomDan
+                    ? cfg.CustomDanLabel!.Trim()
+                    : (!string.IsNullOrWhiteSpace(analysis.DanLabel) ? analysis.DanLabel.Trim() : "UNRANKED");
+
+                string patternTag = analysis.PatternTag?.Trim() ?? string.Empty;
+                Color4 danBadgeColor = GetDanBadgeColor(danText, theme);
+
+                topBadges.Add(CreatePillBadge(danText.ToUpperInvariant(), danBadgeColor, GetReadableTextOn(danBadgeColor), 12f, true));
+                topBadges.Add(CreatePillBadge($"★ {sr:0.00}", WithAlpha(starColor, theme.IsLight ? 0.20f : 0.24f), theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f), 11.5f, true, WithAlpha(starColor, 0.55f)));
+
+                if (!string.IsNullOrEmpty(patternTag))
+                {
+                    topBadges.Add(CreatePillBadge(
+                        patternTag,
+                        WithAlpha(theme.AccentSecondary, theme.IsLight ? 0.16f : 0.20f),
+                        theme.IsLight ? Darken(theme.AccentSecondary, 0.30f) : Brighten(theme.AccentSecondary, 0.25f),
+                        10.5f,
+                        false));
+                }
             }
 
+            // Star ratings + Mods row
             var modRow = new FillFlowContainer
             {
                 RelativeSizeAxes = Axes.X,
                 AutoSizeAxes = Axes.Y,
-                Direction = FillDirection.Horizontal,
+                Direction = FillDirection.Full,
                 Spacing = new Vector2(4f, 4f)
             };
 
-            var activeAcronyms = mods
-                .Select(m => m.Acronym?.ToUpperInvariant())
-                .Where(a => !string.IsNullOrWhiteSpace(a))
-                .Distinct()
-                .ToList();
+            if (isManiaRich)
+            {
+                modRow.Add(CreatePillBadge(
+                    $"★ {sr:0.00}",
+                    WithAlpha(starColor, theme.IsLight ? 0.18f : 0.22f),
+                    theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f),
+                    10.5f,
+                    true,
+                    WithAlpha(starColor, 0.50f)));
 
-            if (activeAcronyms.Count == 0)
+                if (cfg.ShowSunnySr && analysis.SunnyStarRating > 0)
+                {
+                    Color4 ssrCol = GetStarRatingColor(analysis.SunnyStarRating);
+                    modRow.Add(CreatePillBadge(
+                        $"SSR {analysis.SunnyStarRating:0.00}",
+                        WithAlpha(ssrCol, theme.IsLight ? 0.18f : 0.24f),
+                        theme.IsLight ? Darken(ssrCol, 0.35f) : Brighten(ssrCol, 0.28f),
+                        10.5f,
+                        true,
+                        WithAlpha(ssrCol, 0.55f)));
+                }
+
+                if (cfg.ShowSunnySr && cfg.ShowLnDan && analysis.ShowLnDan && analysis.SunnyLnStarRating > 0)
+                {
+                    Color4 lnSrCol = Hex("#22D3EE");
+                    modRow.Add(CreatePillBadge(
+                        $"LN★ {analysis.SunnyLnStarRating:0.00}",
+                        WithAlpha(lnSrCol, theme.IsLight ? 0.16f : 0.20f),
+                        theme.IsLight ? Darken(lnSrCol, 0.38f) : Brighten(lnSrCol, 0.28f),
+                        10.5f,
+                        true,
+                        WithAlpha(lnSrCol, 0.50f)));
+                }
+            }
+
+            var formattedMods = ModDisplayFormatter.FormatOsuMods(mods);
+
+            if (formattedMods.Length == 0)
             {
                 modRow.Add(CreatePillBadge("NM", WithAlpha(theme.TextMuted, 0.16f), theme.TextMuted, 10f, true));
             }
             else
             {
-                foreach (var acr in activeAcronyms)
+                foreach (var modText in formattedMods)
                 {
-                    Color4 mc = GetModColor(acr!);
+                    string baseAcr = modText.Split('(')[0].ToUpperInvariant();
+                    Color4 mc = GetModColor(baseAcr);
                     modRow.Add(CreatePillBadge(
-                        acr!,
+                        modText,
                         WithAlpha(mc, theme.IsLight ? 0.18f : 0.24f),
                         theme.IsLight ? Darken(mc, 0.32f) : Brighten(mc, 0.28f),
                         10f,
@@ -795,8 +979,25 @@ namespace OsuReplayRenderer.Engine
                 }
             }
 
+            card.Body.Add(topBadges);
+            card.Body.Add(modRow);
+
+            // Mania 5-tier intra-dan degree progress strip (low -> mid/low -> mid -> mid/high -> high)
+            if (isManiaRich && !string.IsNullOrEmpty(analysis.RcDanDegree))
+            {
+                card.Body.Add(BuildDanDegreeProgressBar(analysis.RcDanProgress, GetDanBadgeColor(analysis.RcDanLabel, theme)));
+            }
+
+            // Mania Pattern Analysis section (键型分析: Category + Top 3 clusters with BPM & share bars)
+            if (analysis.IsMania && cfg.ShowPatternAnalysis && analysis.TopPatterns.Count > 0)
+            {
+                card.Body.Add(BuildManiaPatternSection());
+            }
+
             string bpmText = $"{analysis.ModdedBpm:0.#} BPM";
-            string statsLeft = $"AR {analysis.Ar:0.#}  CS {analysis.Cs:0.#}  OD {analysis.Od:0.#}  HP {analysis.Hp:0.#}";
+            string statsLeft = analysis.IsMania
+                ? $"OD {analysis.Od:0.#}  LN {analysis.LnRatio * 100.0:0}%  {analysis.AverageNps:0.0} NPS"
+                : $"AR {analysis.Ar:0.#}  CS {analysis.Cs:0.#}  OD {analysis.Od:0.#}  HP {analysis.Hp:0.#}";
 
             danMetaRightText = new SpriteText
             {
@@ -807,31 +1008,182 @@ namespace OsuReplayRenderer.Engine
                 Colour = theme.TextPrimary
             };
 
-            card.Body.AddRange(new Drawable[]
+            card.Body.Add(new Container
             {
-                topBadges,
-                modRow,
-                new Container
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Margin = new MarginPadding { Top = 2f },
+                Children = new Drawable[]
                 {
-                    RelativeSizeAxes = Axes.X,
-                    AutoSizeAxes = Axes.Y,
-                    Margin = new MarginPadding { Top = 2f },
-                    Children = new Drawable[]
+                    new SpriteText
                     {
-                        new SpriteText
-                        {
-                            Anchor = Anchor.CentreLeft,
-                            Origin = Anchor.CentreLeft,
-                            Text = statsLeft,
-                            Font = TabularFont(10.5f, false),
-                            Colour = theme.TextMuted
-                        },
-                        danMetaRightText
-                    }
+                        Anchor = Anchor.CentreLeft,
+                        Origin = Anchor.CentreLeft,
+                        Text = statsLeft,
+                        Font = TabularFont(10.5f, false),
+                        Colour = theme.TextMuted
+                    },
+                    danMetaRightText
                 }
             });
 
             return card;
+        }
+
+        private Drawable BuildDanDegreeProgressBar(double progress, Color4 accentColor)
+        {
+            const int segments = 5;
+            int activeIdx = Math.Clamp((int)Math.Floor(progress * segments), 0, segments - 1);
+
+            var grid = new GridContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 4f,
+                Margin = new MarginPadding { Top = 1f, Bottom = 1f },
+                ColumnDimensions = Enumerable.Range(0, segments).Select(_ => new Dimension(GridSizeMode.Distributed)).ToArray(),
+                RowDimensions = [new Dimension(GridSizeMode.Absolute, 4f)]
+            };
+
+            var cells = new Drawable[segments];
+            for (int i = 0; i < segments; i++)
+            {
+                bool filled = i <= activeIdx;
+                cells[i] = new Container
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Padding = new MarginPadding { Horizontal = 1.5f },
+                    Child = new CircularContainer
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Masking = true,
+                        Child = new Box
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            Colour = filled
+                                ? (i == activeIdx ? accentColor : WithAlpha(accentColor, 0.72f))
+                                : WithAlpha(theme.TextMuted, 0.22f)
+                        }
+                    }
+                };
+            }
+            grid.Content = new[] { cells };
+            return grid;
+        }
+
+        private Drawable BuildManiaPatternSection()
+        {
+            var container = new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical,
+                Spacing = new Vector2(0f, 3f),
+                Margin = new MarginPadding { Top = 2f }
+            };
+
+            // Subtle separator
+            container.Add(new Box
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 1f,
+                Colour = WithAlpha(theme.Border, 0.35f),
+                Margin = new MarginPadding { Bottom = 2f }
+            });
+
+            string cat = string.IsNullOrWhiteSpace(analysis.PatternCategory) ? "Pattern" : analysis.PatternCategory;
+            container.Add(new Container
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Children = new Drawable[]
+                {
+                    new SpriteText
+                    {
+                        Anchor = Anchor.CentreLeft,
+                        Origin = Anchor.CentreLeft,
+                        Text = "PATTERNS",
+                        Font = UiFont(9.5f, true),
+                        Colour = theme.TextMuted
+                    },
+                    new SpriteText
+                    {
+                        Anchor = Anchor.CentreRight,
+                        Origin = Anchor.CentreRight,
+                        Text = cat,
+                        Font = UiFont(10.5f, true),
+                        Colour = theme.Accent
+                    }
+                }
+            });
+
+            foreach (var cluster in analysis.TopPatterns.Take(3))
+            {
+                Color4 pCol = GetPatternColor(cluster.Pattern);
+                string bpmLabel = cluster.EffectiveBpm > 0
+                    ? (cluster.Mixed ? $"~{cluster.EffectiveBpm} BPM" : $"{cluster.EffectiveBpm} BPM")
+                    : "LN";
+                string title = cluster.Mixed ? $"{cluster.DisplayName} (Tech)" : cluster.DisplayName;
+                float ratio = (float)Math.Clamp(cluster.SharePercent / 100.0, 0.05, 1.0);
+
+                var row = new FillFlowContainer
+                {
+                    RelativeSizeAxes = Axes.X,
+                    AutoSizeAxes = Axes.Y,
+                    Direction = FillDirection.Vertical,
+                    Spacing = new Vector2(0f, 2f),
+                    Children = new Drawable[]
+                    {
+                        new Container
+                        {
+                            RelativeSizeAxes = Axes.X,
+                            AutoSizeAxes = Axes.Y,
+                            Children = new Drawable[]
+                            {
+                                new SpriteText
+                                {
+                                    Anchor = Anchor.CentreLeft,
+                                    Origin = Anchor.CentreLeft,
+                                    Text = title,
+                                    Font = UiFont(10f, false),
+                                    Colour = theme.TextPrimary
+                                },
+                                new SpriteText
+                                {
+                                    Anchor = Anchor.CentreRight,
+                                    Origin = Anchor.CentreRight,
+                                    Text = $"{bpmLabel}  {cluster.SharePercent:0}%",
+                                    Font = TabularFont(9.5f, true),
+                                    Colour = theme.IsLight ? Darken(pCol, 0.25f) : Brighten(pCol, 0.20f)
+                                }
+                            }
+                        },
+                        new CircularContainer
+                        {
+                            RelativeSizeAxes = Axes.X,
+                            Height = 3.5f,
+                            Masking = true,
+                            Children = new Drawable[]
+                            {
+                                new Box
+                                {
+                                    RelativeSizeAxes = Axes.Both,
+                                    Colour = WithAlpha(theme.CardBgAlt, 0.80f)
+                                },
+                                new Box
+                                {
+                                    RelativeSizeAxes = Axes.Both,
+                                    Width = ratio,
+                                    Colour = pCol
+                                }
+                            }
+                        }
+                    }
+                };
+
+                container.Add(row);
+            }
+
+            return container;
         }
 
         // 2) UR OVERLAY: rounded pill error bar + alpha-faded ticks + mean needle
@@ -1441,6 +1793,396 @@ namespace OsuReplayRenderer.Engine
             return card;
         }
 
+        // 6) LIVE DAN WIDGET: real-time windowed RC/LN Dan + degree + live/peak SR + sparkline
+        private WidgetCard BuildLiveDanWidget()
+        {
+            var card = CreateCardShell(LiveDanWidth);
+            double winSec = Math.Clamp(cfg.LiveDanWindowSeconds, 2.0, 12.0);
+
+            card.Body.Add(new Container
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 16f,
+                Children = new Drawable[]
+                {
+                    new SpriteText
+                    {
+                        Anchor = Anchor.CentreLeft,
+                        Origin = Anchor.CentreLeft,
+                        Text = "LIVE DAN",
+                        Font = UiFont(10f, true),
+                        Colour = theme.Accent
+                    },
+                    new SpriteText
+                    {
+                        Anchor = Anchor.CentreRight,
+                        Origin = Anchor.CentreRight,
+                        Text = $"{winSec:0.#}s WIN",
+                        Font = TabularFont(9.5f, true),
+                        Colour = theme.TextMuted
+                    }
+                }
+            });
+
+            liveDanRcBadgeBg = new Box
+            {
+                RelativeSizeAxes = Axes.Both,
+                Colour = theme.Accent
+            };
+            liveDanRcBadgeText = new SpriteText
+            {
+                Text = analysis.IsMania ? "INTRO" : "LIVE SR",
+                Font = UiFont(12f, true),
+                Colour = Color4.White,
+                Margin = new MarginPadding { Horizontal = 8f, Vertical = 3f }
+            };
+
+            liveDanRcDegBg = new Box
+            {
+                RelativeSizeAxes = Axes.Both,
+                Colour = WithAlpha(theme.TextMuted, 0.25f)
+            };
+            liveDanRcDegText = new SpriteText
+            {
+                Text = "MID",
+                Font = UiFont(9.5f, true),
+                Colour = theme.TextPrimary,
+                Margin = new MarginPadding { Horizontal = 6f, Vertical = 3f }
+            };
+            liveDanRcDegPill = new CircularContainer
+            {
+                AutoSizeAxes = Axes.Both,
+                Masking = true,
+                Alpha = 0f,
+                Children = new Drawable[] { liveDanRcDegBg, liveDanRcDegText }
+            };
+
+            liveDanLnText = new SpriteText
+            {
+                Text = "LN",
+                Font = UiFont(9.5f, true),
+                Colour = Hex("#22D3EE"),
+                Margin = new MarginPadding { Horizontal = 6f, Vertical = 3f }
+            };
+            liveDanLnPill = new CircularContainer
+            {
+                AutoSizeAxes = Axes.Both,
+                Masking = true,
+                BorderThickness = 1f,
+                BorderColour = WithAlpha(Hex("#06B6D4"), 0.65f),
+                Alpha = 0f,
+                Children = new Drawable[]
+                {
+                    new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(Hex("#06B6D4"), 0.22f) },
+                    liveDanLnText
+                }
+            };
+
+            card.Body.Add(new FillFlowContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Full,
+                Spacing = new Vector2(4f, 4f),
+                Children = new Drawable[]
+                {
+                    new CircularContainer
+                    {
+                        AutoSizeAxes = Axes.Both,
+                        Masking = true,
+                        Children = new Drawable[] { liveDanRcBadgeBg, liveDanRcBadgeText }
+                    },
+                    liveDanRcDegPill,
+                    liveDanLnPill
+                }
+            });
+
+            liveDanSrText = new SpriteText
+            {
+                Anchor = Anchor.CentreLeft,
+                Origin = Anchor.CentreLeft,
+                Text = "LIVE 0.00★",
+                Font = TabularFont(11.5f, true),
+                Colour = theme.TextPrimary
+            };
+
+            double peakInit = analysis.LiveDanTimeline != null && analysis.LiveDanTimeline.PeakRcSr > 0
+                ? analysis.LiveDanTimeline.PeakRcSr
+                : analysis.ModdedStarRating;
+            liveDanPeakText = new SpriteText
+            {
+                Anchor = Anchor.CentreRight,
+                Origin = Anchor.CentreRight,
+                Text = $"PEAK {peakInit:0.00}★",
+                Font = TabularFont(10f, false),
+                Colour = theme.TextMuted
+            };
+
+            card.Body.Add(new Container
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 16f,
+                Children = new Drawable[] { liveDanSrText, liveDanPeakText }
+            });
+
+            // 5-segment degree progress strip
+            const int segs = 5;
+            liveDanProgressSegs = new Box[segs];
+            var segGrid = new GridContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 4f,
+                ColumnDimensions = Enumerable.Range(0, segs).Select(_ => new Dimension(GridSizeMode.Distributed)).ToArray(),
+                RowDimensions = [new Dimension(GridSizeMode.Absolute, 4f)]
+            };
+            var segCells = new Drawable[segs];
+            for (int i = 0; i < segs; i++)
+            {
+                var box = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.TextMuted, 0.22f) };
+                liveDanProgressSegs[i] = box;
+                segCells[i] = new Container
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Padding = new MarginPadding { Horizontal = 1.5f },
+                    Child = new CircularContainer { RelativeSizeAxes = Axes.Both, Masking = true, Child = box }
+                };
+            }
+            segGrid.Content = new[] { segCells };
+            card.Body.Add(segGrid);
+
+            // Live sparkline across the full beatmap
+            liveDanSparkBars.Clear();
+            var sparkHolder = new Container
+            {
+                RelativeSizeAxes = Axes.X,
+                Height = 32f,
+                Masking = true,
+                CornerRadius = 4f,
+                Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.55f) }
+            };
+
+            const int sparkBuckets = 48;
+            float[] sparkVals = new float[sparkBuckets];
+            var timeline = analysis.LiveDanTimeline;
+            if (timeline != null && timeline.Samples.Count > 0)
+            {
+                liveDanSparkPeakSr = Math.Max(0.5, timeline.PeakRcSr);
+                for (int i = 0; i < sparkBuckets; i++)
+                {
+                    int idx = Math.Clamp((int)((i / (double)sparkBuckets) * timeline.Samples.Count), 0, timeline.Samples.Count - 1);
+                    sparkVals[i] = (float)Math.Clamp(timeline.Samples[idx].LiveRcSr / liveDanSparkPeakSr, 0.08, 1.0);
+                }
+            }
+            else if (timedStrains.Count > 0)
+            {
+                liveDanSparkPeakSr = Math.Max(0.5, timedStrains.Max(p => p.StarRating));
+                for (int i = 0; i < sparkBuckets; i++)
+                {
+                    int idx = Math.Clamp((int)((i / (double)sparkBuckets) * timedStrains.Count), 0, timedStrains.Count - 1);
+                    sparkVals[i] = (float)Math.Clamp(timedStrains[idx].StarRating / liveDanSparkPeakSr, 0.08, 1.0);
+                }
+            }
+            else
+            {
+                liveDanSparkPeakSr = Math.Max(0.5, analysis.ModdedStarRating);
+                for (int i = 0; i < sparkBuckets; i++)
+                {
+                    int idx = Math.Clamp((int)((i / (double)sparkBuckets) * Math.Max(1, strainBins.Length)), 0, Math.Max(0, strainBins.Length - 1));
+                    sparkVals[i] = strainBins.Length > 0 ? Math.Clamp(strainBins[idx] / maxStrainBin, 0.08f, 1f) : 0.35f;
+                }
+            }
+
+            float slotW = 1f / sparkBuckets;
+            for (int i = 0; i < sparkBuckets; i++)
+            {
+                var bar = new Box
+                {
+                    Anchor = Anchor.BottomLeft,
+                    Origin = Anchor.BottomLeft,
+                    RelativePositionAxes = Axes.X,
+                    RelativeSizeAxes = Axes.Both,
+                    X = i * slotW,
+                    Width = slotW * 0.88f,
+                    Height = sparkVals[i],
+                    Colour = theme.BarUnplayed,
+                    Alpha = 0.55f
+                };
+                liveDanSparkBars.Add(bar);
+                sparkHolder.Add(bar);
+            }
+
+            liveDanPlayhead = new Box
+            {
+                Anchor = Anchor.TopLeft,
+                Origin = Anchor.TopCentre,
+                RelativePositionAxes = Axes.X,
+                RelativeSizeAxes = Axes.Y,
+                Width = 2f,
+                X = 0f,
+                Colour = theme.PlayheadColor
+            };
+            sparkHolder.Add(liveDanPlayhead);
+            card.Body.Add(sparkHolder);
+
+            return card;
+        }
+
+        // 7) USER KEY OVERLAY WIDGET: customizable key labels + trails + per-key counts + KPS footer
+        private WidgetCard BuildKeyOverlayWidget(float cardWidth, ReplayKeyTimeline timeline)
+        {
+            var card = CreateCardShell(cardWidth);
+            int keyCount = timeline.KeyCount;
+            string[] labels = ReplayKeyTimeline.ParseUserKeyLabels(cfg.KeyOverlayKeys, keyCount);
+            keyCaps = new KeyCapVisual[keyCount];
+
+            var lanesGrid = new GridContainer
+            {
+                RelativeSizeAxes = Axes.X,
+                AutoSizeAxes = Axes.Y,
+                ColumnDimensions = Enumerable.Range(0, keyCount).Select(_ => new Dimension(GridSizeMode.Distributed)).ToArray(),
+                RowDimensions = [new Dimension(GridSizeMode.AutoSize)]
+            };
+
+            var laneDrawables = new Drawable[keyCount];
+            for (int k = 0; k < keyCount; k++)
+            {
+                var laneStack = new FillFlowContainer
+                {
+                    RelativeSizeAxes = Axes.X,
+                    AutoSizeAxes = Axes.Y,
+                    Direction = FillDirection.Vertical,
+                    Spacing = new Vector2(0f, 3f),
+                    Padding = new MarginPadding { Horizontal = 2f }
+                };
+
+                Box[]? trailPool = null;
+                if (cfg.KeyOverlayShowTrails)
+                {
+                    trailPool = new Box[MaxTrailsPerLane];
+                    var trailBox = new Container
+                    {
+                        RelativeSizeAxes = Axes.X,
+                        Height = KeyTrailHeight,
+                        Masking = true,
+                        CornerRadius = 4f,
+                        Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.40f) }
+                    };
+                    for (int t = 0; t < MaxTrailsPerLane; t++)
+                    {
+                        var bar = new Box
+                        {
+                            Anchor = Anchor.BottomCentre,
+                            Origin = Anchor.BottomCentre,
+                            RelativePositionAxes = Axes.Y,
+                            RelativeSizeAxes = Axes.Both,
+                            Width = 0.72f,
+                            Height = 0f,
+                            Colour = theme.Accent,
+                            Alpha = 0f
+                        };
+                        trailPool[t] = bar;
+                        trailBox.Add(bar);
+                    }
+                    laneStack.Add(trailBox);
+                }
+
+                var capBg = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.90f) };
+                var capLabel = new SpriteText
+                {
+                    Anchor = Anchor.Centre,
+                    Origin = Anchor.Centre,
+                    Y = -5f,
+                    Text = labels[k],
+                    Font = UiFont(keyCount >= 7 ? 10.5f : 12.5f, true),
+                    Colour = theme.TextPrimary
+                };
+                var capCount = new SpriteText
+                {
+                    Anchor = Anchor.BottomCentre,
+                    Origin = Anchor.BottomCentre,
+                    Y = -3f,
+                    Text = "0",
+                    Font = TabularFont(8.5f, false),
+                    Colour = theme.TextMuted
+                };
+
+                var capContainer = new CircularContainer
+                {
+                    RelativeSizeAxes = Axes.X,
+                    Height = 36f,
+                    Masking = true,
+                    CornerRadius = 6f,
+                    BorderThickness = 1.25f,
+                    BorderColour = WithAlpha(theme.Border, 0.50f),
+                    Children = new Drawable[] { capBg, capLabel, capCount }
+                };
+
+                laneStack.Add(capContainer);
+                laneDrawables[k] = laneStack;
+                keyCaps[k] = new KeyCapVisual(capContainer, capBg, capLabel, capCount, trailPool);
+            }
+
+            lanesGrid.Content = new[] { laneDrawables };
+            card.Body.Add(lanesGrid);
+
+            if (cfg.KeyOverlayShowKps)
+            {
+                keyOverlayLiveKpsText = new SpriteText
+                {
+                    Anchor = Anchor.CentreLeft,
+                    Origin = Anchor.CentreLeft,
+                    Text = "0.0 KPS",
+                    Font = TabularFont(11.5f, true),
+                    Colour = theme.Accent
+                };
+                keyOverlayPeakKpsText = new SpriteText
+                {
+                    Anchor = Anchor.CentreRight,
+                    Origin = Anchor.CentreRight,
+                    Text = "PK 0.0",
+                    Font = TabularFont(9.5f, true),
+                    Colour = theme.TextMuted
+                };
+                keyOverlayAvgKpsText = new SpriteText
+                {
+                    Anchor = Anchor.CentreLeft,
+                    Origin = Anchor.CentreLeft,
+                    Text = "AVG 0.0",
+                    Font = TabularFont(9.5f, false),
+                    Colour = theme.TextMuted
+                };
+                keyOverlayTotalText = new SpriteText
+                {
+                    Anchor = Anchor.CentreRight,
+                    Origin = Anchor.CentreRight,
+                    Text = "0 KEYS",
+                    Font = TabularFont(9.5f, false),
+                    Colour = theme.TextMuted
+                };
+
+                card.Body.Add(new Box
+                {
+                    RelativeSizeAxes = Axes.X,
+                    Height = 1f,
+                    Colour = WithAlpha(theme.Border, 0.30f)
+                });
+                card.Body.Add(new Container
+                {
+                    RelativeSizeAxes = Axes.X,
+                    Height = 15f,
+                    Children = new Drawable[] { keyOverlayLiveKpsText, keyOverlayPeakKpsText }
+                });
+                card.Body.Add(new Container
+                {
+                    RelativeSizeAxes = Axes.X,
+                    Height = 13f,
+                    Children = new Drawable[] { keyOverlayAvgKpsText, keyOverlayTotalText }
+                });
+            }
+
+            return card;
+        }
+
         private static Drawable CreatePillBadge(
             string text,
             Color4 bg,
@@ -1495,7 +2237,10 @@ namespace OsuReplayRenderer.Engine
                 slot.Card.Scale = new Vector2(widgetScale);
 
                 float halfW = slot.BaseWidth * widgetScale * 0.5f;
-                float estHeight = Math.Max(slot.Card.DrawHeight, slot.Card.Height > 0 ? slot.Card.Height : 72f);
+                float actualH = slot.Card.DrawHeight;
+                if (actualH > 1f)
+                    lastCardHeights[slot.Card] = actualH;
+                float estHeight = actualH > 1f ? actualH : (slot.Card.Height > 0 ? slot.Card.Height : 72f);
                 float halfH = estHeight * widgetScale * 0.5f;
 
                 if (cfg.UseNormalizedPositions)
@@ -1539,20 +2284,21 @@ namespace OsuReplayRenderer.Engine
                 return Anchor.TopLeft;
 
             string normalized = pos.Trim().ToLowerInvariant()
-                .Replace("_", "-")
-                .Replace(" ", "-");
+                .Replace("_", string.Empty)
+                .Replace("-", string.Empty)
+                .Replace(" ", string.Empty);
 
             return normalized switch
             {
-                "top-left" or "tl" => Anchor.TopLeft,
-                "top-center" or "top-centre" or "tc" => Anchor.TopCentre,
-                "top-right" or "tr" => Anchor.TopRight,
-                "center-left" or "centre-left" or "cl" or "middle-left" => Anchor.CentreLeft,
+                "topleft" or "tl" => Anchor.TopLeft,
+                "topcenter" or "topcentre" or "tc" => Anchor.TopCentre,
+                "topright" or "tr" => Anchor.TopRight,
+                "centerleft" or "centreleft" or "cl" or "middleleft" => Anchor.CentreLeft,
                 "center" or "centre" or "c" or "middle" => Anchor.Centre,
-                "center-right" or "centre-right" or "cr" or "middle-right" => Anchor.CentreRight,
-                "bottom-left" or "bl" => Anchor.BottomLeft,
-                "bottom-center" or "bottom-centre" or "bc" => Anchor.BottomCentre,
-                "bottom-right" or "br" => Anchor.BottomRight,
+                "centerright" or "centreright" or "cr" or "middleright" => Anchor.CentreRight,
+                "bottomleft" or "bl" => Anchor.BottomLeft,
+                "bottomcenter" or "bottomcentre" or "bc" => Anchor.BottomCentre,
+                "bottomright" or "br" => Anchor.BottomRight,
                 _ => Anchor.TopLeft
             };
         }
@@ -1665,7 +2411,21 @@ namespace OsuReplayRenderer.Engine
             if (bucketMissText != null) bucketMissText.Text = countMiss.ToString(CultureInfo.InvariantCulture);
         }
 
-        private void UpdateUrWidget(double stdDevMs, double meanMs)
+        internal static string FormatMeanErrorMs(double meanErrorMs)
+        {
+            if (!double.IsFinite(meanErrorMs))
+                return "0.0 ms";
+
+            double rounded = Math.Round(meanErrorMs, 1, MidpointRounding.AwayFromZero);
+            if (Math.Abs(rounded) < 0.05)
+                return "0.0 ms";
+
+            return rounded > 0.0
+                ? $"+{rounded.ToString("0.0", CultureInfo.InvariantCulture)} ms"
+                : $"{rounded.ToString("0.0", CultureInfo.InvariantCulture)} ms";
+        }
+
+        private void UpdateUrWidget(double stdDevMs)
         {
             if (urCard == null)
                 return;
@@ -1675,8 +2435,7 @@ namespace OsuReplayRenderer.Engine
 
             if (urMeanText != null)
             {
-                string sign = meanMs > 0.05 ? "+" : string.Empty;
-                urMeanText.Text = $"{sign}{displayedMeanError:0.0} ms";
+                urMeanText.Text = FormatMeanErrorMs(displayedMeanError);
                 urMeanText.Colour = Math.Abs(displayedMeanError) <= 5.0
                     ? theme.Colour300
                     : (displayedMeanError < 0 ? theme.Colour100 : theme.Colour50);
@@ -1790,6 +2549,200 @@ namespace OsuReplayRenderer.Engine
             {
                 kpsPeakMarker.X = (float)Math.Clamp(kpsBarPeakRatio, 0.0, 0.99);
                 kpsPeakMarker.Alpha = kpsBarPeakRatio > 0.03 ? 0.85f : 0f;
+            }
+        }
+
+        private void UpdateLiveDanWidget()
+        {
+            if (liveDanCard == null)
+                return;
+
+            double totalMs = Math.Max(1.0, analysis.BeatmapLengthMs);
+            float progress = (float)Math.Clamp(currentGameplayTimeMs / totalMs, 0.0, 1.0);
+            if (liveDanPlayhead != null)
+                liveDanPlayhead.X = progress;
+
+            int playedIdx = (int)Math.Floor(progress * liveDanSparkBars.Count);
+            for (int i = 0; i < liveDanSparkBars.Count; i++)
+            {
+                var bar = liveDanSparkBars[i];
+                if (i <= playedIdx)
+                {
+                    bar.Colour = theme.BarPlayed;
+                    bar.Alpha = i == playedIdx ? 1f : 0.85f;
+                }
+                else
+                {
+                    bar.Colour = theme.BarUnplayed;
+                    bar.Alpha = 0.35f;
+                }
+            }
+
+            var timeline = analysis.LiveDanTimeline;
+            if (timeline != null && timeline.Samples.Count > 0)
+            {
+                int idx = LiveDanTimelineBuilder.FindSampleIndex(timeline.Samples, currentGameplayTimeMs);
+                if (idx >= 0 && idx != lastLiveDanSampleIdx)
+                {
+                    lastLiveDanSampleIdx = idx;
+                    var sample = timeline.Samples[idx];
+                    Color4 rcCol = GetDanBadgeColor(sample.RcLabel, theme);
+                    string rcBase = !string.IsNullOrWhiteSpace(sample.RcBase) ? sample.RcBase : sample.RcLabel;
+                    string rcDeg = ManiaDanIntervals.FormatDegreeShort(sample.RcDegree);
+
+                    if (liveDanRcBadgeBg != null) liveDanRcBadgeBg.Colour = rcCol;
+                    if (liveDanRcBadgeText != null)
+                    {
+                        liveDanRcBadgeText.Text = string.IsNullOrWhiteSpace(rcBase) ? "UNRANKED" : rcBase.ToUpperInvariant();
+                        liveDanRcBadgeText.Colour = GetReadableTextOn(rcCol);
+                    }
+
+                    if (liveDanRcDegPill != null && liveDanRcDegBg != null && liveDanRcDegText != null)
+                    {
+                        if (!string.IsNullOrEmpty(rcDeg))
+                        {
+                            Color4 degCol = GetDegreeBadgeColor(sample.RcDegree);
+                            liveDanRcDegBg.Colour = WithAlpha(degCol, theme.IsLight ? 0.18f : 0.28f);
+                            liveDanRcDegText.Text = rcDeg;
+                            liveDanRcDegText.Colour = theme.IsLight ? Darken(degCol, 0.35f) : Brighten(degCol, 0.28f);
+                            liveDanRcDegPill.Alpha = 1f;
+                        }
+                        else
+                        {
+                            liveDanRcDegPill.Alpha = 0f;
+                        }
+                    }
+
+                    if (liveDanLnPill != null && liveDanLnText != null)
+                    {
+                        if (sample.ShowLn && !string.IsNullOrWhiteSpace(sample.LnLabel))
+                        {
+                            string lnBase = !string.IsNullOrWhiteSpace(sample.LnBase) ? sample.LnBase : sample.LnLabel;
+                            string lnDeg = ManiaDanIntervals.FormatDegreeShort(sample.LnDegree);
+                            liveDanLnText.Text = string.IsNullOrEmpty(lnDeg) ? lnBase.ToUpperInvariant() : $"{lnBase.ToUpperInvariant()} {lnDeg}";
+                            liveDanLnPill.Alpha = 1f;
+                        }
+                        else
+                        {
+                            liveDanLnPill.Alpha = 0f;
+                        }
+                    }
+
+                    if (liveDanSrText != null)
+                    {
+                        liveDanSrText.Text = sample.ShowLn && sample.LiveLnSr > 0
+                            ? $"LIVE {sample.LiveRcSr:0.00}★ | LN {sample.LiveLnSr:0.00}★"
+                            : $"LIVE {sample.LiveRcSr:0.00}★";
+                    }
+
+                    if (liveDanProgressSegs != null)
+                    {
+                        int activeSeg = Math.Clamp((int)Math.Floor(sample.RcProgress * liveDanProgressSegs.Length), 0, liveDanProgressSegs.Length - 1);
+                        for (int s = 0; s < liveDanProgressSegs.Length; s++)
+                        {
+                            liveDanProgressSegs[s].Colour = s <= activeSeg
+                                ? (s == activeSeg ? rcCol : WithAlpha(rcCol, 0.72f))
+                                : WithAlpha(theme.TextMuted, 0.22f);
+                        }
+                    }
+                }
+            }
+            else if (timedStrains.Count > 0)
+            {
+                double sr = LookupTimedStarRating(currentGameplayTimeMs);
+                Color4 srCol = GetStarRatingColor(sr);
+                if (liveDanRcBadgeBg != null) liveDanRcBadgeBg.Colour = srCol;
+                if (liveDanRcBadgeText != null)
+                {
+                    liveDanRcBadgeText.Text = $"LIVE ★ {sr:0.00}";
+                    liveDanRcBadgeText.Colour = GetReadableTextOn(srCol);
+                }
+                if (liveDanSrText != null)
+                    liveDanSrText.Text = $"LIVE {sr:0.00}★";
+            }
+        }
+
+        private void UpdateKeyOverlayWidget()
+        {
+            if (keyOverlayCard == null || keyTimeline == null || keyCaps == null)
+                return;
+
+            double now = currentGameplayTimeMs;
+            int keyCount = Math.Min(keyTimeline.KeyCount, keyCaps.Length);
+
+            for (int k = 0; k < keyCount; k++)
+            {
+                var cap = keyCaps[k];
+                bool pressed = keyTimeline.IsPressed(k, now);
+                int count = keyTimeline.GetPressCountUpTo(k, now);
+
+                cap.CountText.Text = count.ToString(CultureInfo.InvariantCulture);
+
+                if (pressed)
+                {
+                    cap.Bg.Colour = theme.Accent;
+                    cap.Label.Colour = GetReadableTextOn(theme.Accent);
+                    cap.CountText.Colour = WithAlpha(GetReadableTextOn(theme.Accent), 0.85f);
+                    cap.Container.BorderColour = Brighten(theme.Accent, 0.35f);
+                }
+                else
+                {
+                    cap.Bg.Colour = WithAlpha(theme.CardBgAlt, 0.90f);
+                    cap.Label.Colour = theme.TextPrimary;
+                    cap.CountText.Colour = theme.TextMuted;
+                    cap.Container.BorderColour = WithAlpha(theme.Border, 0.50f);
+                }
+
+                if (cap.TrailPool != null)
+                {
+                    double winStart = now - KeyTrailWindowMs;
+                    keyTimeline.GetVisibleSpans(k, winStart, now, keyTrailScratch);
+                    for (int t = 0; t < cap.TrailPool.Length; t++)
+                    {
+                        var bar = cap.TrailPool[t];
+                        if (t < keyTrailScratch.Count)
+                        {
+                            var span = keyTrailScratch[keyTrailScratch.Count - 1 - t];
+                            double clampedStart = Math.Max(span.StartMs, winStart);
+                            double clampedEnd = Math.Min(span.EndMs, now);
+                            if (clampedEnd <= clampedStart)
+                            {
+                                bar.Alpha = 0f;
+                                continue;
+                            }
+                            float yBottomNorm = (float)Math.Clamp((now - clampedEnd) / KeyTrailWindowMs, 0.0, 1.0);
+                            double maxH = Math.Max(0.0, 1.0 - yBottomNorm);
+                            if (maxH <= 0.002)
+                            {
+                                bar.Alpha = 0f;
+                                continue;
+                            }
+                            float heightNorm = (float)Math.Clamp((clampedEnd - clampedStart) / KeyTrailWindowMs, Math.Min(0.03, maxH), maxH);
+                            bar.Y = -yBottomNorm;
+                            bar.Height = heightNorm;
+                            bar.Colour = (span.EndMs >= now - 20.0) ? Brighten(theme.Accent, 0.25f) : theme.Accent;
+                            bar.Alpha = Math.Clamp(1.0f - yBottomNorm * 0.72f, 0.25f, 0.95f);
+                        }
+                        else
+                        {
+                            bar.Alpha = 0f;
+                        }
+                    }
+                }
+            }
+
+            if (cfg.KeyOverlayShowKps)
+            {
+                double liveKps = keyTimeline.GetWindowKps(now, 1000.0);
+                if (liveKps > keyOverlayPeakKps) keyOverlayPeakKps = liveKps;
+                int totalUpTo = keyTimeline.GetTotalPressesUpTo(now);
+                double elapsedSec = Math.Max(1.0, (now - keyTimeline.FirstPressMs) / 1000.0 / Math.Max(0.25, analysis.ClockRate));
+                double avgKps = totalUpTo > 0 ? totalUpTo / elapsedSec : 0.0;
+
+                if (keyOverlayLiveKpsText != null) keyOverlayLiveKpsText.Text = $"{liveKps:0.0} KPS";
+                if (keyOverlayPeakKpsText != null) keyOverlayPeakKpsText.Text = $"PK {keyOverlayPeakKps:0.0}";
+                if (keyOverlayAvgKpsText != null) keyOverlayAvgKpsText.Text = $"AVG {avgKps:0.0}";
+                if (keyOverlayTotalText != null) keyOverlayTotalText.Text = $"{totalUpTo} KEYS";
             }
         }
 
@@ -2005,17 +2958,56 @@ namespace OsuReplayRenderer.Engine
         private static Color4 GetDanBadgeColor(string label, OverlayThemePalette palette)
         {
             string u = label.ToUpperInvariant();
-            if (u.Contains("DELTA") || u.Contains("EPSILON") || u.Contains("OMEGA") || u.Contains("TACHYON") || u.Contains("LUMINOUS"))
+            if (u.Contains("THETA") || u.Contains("ETA") || u.Contains("ZETA") || u.Contains("IOTA") || u.Contains("KAPPA") ||
+                u.Contains("EPSILON") || u.Contains("DELTA") || u.Contains("OMEGA") || u.Contains("TACHYON") || u.Contains("STELLIUM") || u.Contains("ZENITH"))
                 return Hex("#F43F5E");
-            if (u.Contains("GAMMA") || u.Contains("BETA"))
+            if (u.Contains("GAMMA") || u.Contains("BETA") || u.Contains("AZIMUTH") || u.Contains("HYPERSOVAE") || u.Contains("LNLISM"))
                 return Hex("#A855F7");
-            if (u.Contains("ALPHA") || u.Contains("10TH") || u.Contains("9TH"))
+            if (u.Contains("ALPHA") || u.Contains("10") || u.Contains("9") || u.Contains("10TH") || u.Contains("9TH"))
                 return Hex("#3B82F6");
-            if (u.Contains("8TH") || u.Contains("7TH") || u.Contains("6TH") || u.Contains("5TH"))
+            if (u.Contains("8") || u.Contains("7") || u.Contains("6") || u.Contains("5"))
                 return Hex("#10B981");
-            if (u.Contains("4TH") || u.Contains("3RD") || u.Contains("2ND") || u.Contains("1ST"))
+            if (u.Contains("4") || u.Contains("3") || u.Contains("2") || u.Contains("1") || u.Contains("INTRO"))
                 return Hex("#F59E0B");
             return palette.Accent;
+        }
+
+        private static Color4 GetDegreeBadgeColor(string degree)
+        {
+            return degree.ToLowerInvariant() switch
+            {
+                "low" => Hex("#38BDF8"),
+                "mid/low" => Hex("#34D399"),
+                "mid" => Hex("#FBBF24"),
+                "mid/high" => Hex("#FB923C"),
+                "high" => Hex("#F43F5E"),
+                _ => Hex("#94A3B8")
+            };
+        }
+
+        private static Color4 GetModeTagColor(string modeTag)
+        {
+            return modeTag.ToUpperInvariant() switch
+            {
+                "LN" => Hex("#22D3EE"),
+                "HB" => Hex("#A78BFA"),
+                "MIX" => Hex("#F472B6"),
+                _ => Hex("#60A5FA")
+            };
+        }
+
+        private static Color4 GetPatternColor(string corePattern)
+        {
+            return corePattern switch
+            {
+                "Jacks" => Hex("#FB7185"),
+                "Chordstream" => Hex("#A78BFA"),
+                "Stream" => Hex("#38BDF8"),
+                "Coordination" => Hex("#2DD4BF"),
+                "Density" => Hex("#FBBF24"),
+                "Wildcard" => Hex("#F472B6"),
+                _ => Hex("#60A5FA")
+            };
         }
 
         private static Color4 GetStarRatingColor(double sr)
@@ -2196,6 +3188,13 @@ namespace OsuReplayRenderer.Engine
             Container Wrapper,
             Box Box,
             float NormalizedPosition);
+
+        private readonly record struct KeyCapVisual(
+            CircularContainer Container,
+            Box Bg,
+            SpriteText Label,
+            SpriteText CountText,
+            Box[]? TrailPool);
 
         private sealed class OverlayThemePalette
         {

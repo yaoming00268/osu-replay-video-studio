@@ -8,7 +8,7 @@
 
 A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
 
-## Key Features (v2.0.0)
+## Key Features (v2.1.0)
 
 ### 1. Direct osu!lazer Engine & Dual Client Support
 - **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
@@ -19,10 +19,11 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ### 2. osu!lazer-Style 3-Level Beatmap Library with Cover Art
 - **Separated `osu!lazer` & `osu!stable` Libraries**: Reads both `osu!lazer` (`client.realm` read-only snapshot + `files/`) and `osu!stable` (`osu!.db`, `scores.db`, `collection.db`, `Data/r/*.osr`, `Songs/`, `Skins/`) without locking your running game.
-- **Async Cover Art Thumbnails**: Background worker thread decodes both extensionless `osu!lazer` hashed covers and `osu!stable` `.osu` `[Events]` backgrounds (JPG/PNG/WebP/BMP) with an LRU GPU texture cache for smooth scrolling across tens of thousands of beatmaps.
+- **Aspect-Adaptive Cover Art Thumbnails**: Background worker decodes both extensionless `osu!lazer` hashed covers and `osu!stable` `.osu` `[Events]` backgrounds (JPG/PNG/WebP/BMP) with true CSS `object-fit: cover` UV cropping (zero stretching/squishing) and an LRU GPU texture cache.
 - **3-Level Hierarchy**: Clean osu!lazer-style navigation across **BeatmapSet List (with cover art & star spectrum strip) → Difficulty List (with hero banner & stat cards) → Local Scores List** (plus an All Scores view).
 - **Official osu! Search & Filter Syntax**: Supports `star>`, `ar>=`, `cs`, `od`, `hp`, `bpm`, `keys`, `length`, `status=`, `rank=`, `mod=`, `acc>=`, `pp`, `combo`, `miss`, `player=`, exclusions (`-7k`), quoted phrases, collections, sorting, single-click export, and multi-select batch queueing.
-- **Local Leaderboard & Player Avatars**: Displays local scores on the in-game left-side leaderboard and automatically fetches & caches real player avatars (`https://a.ppy.sh/{id}`).
+- **Parameterized Mod Display**: Shows exact mod parameters across score lists, replay summary, overlays, and results screens (e.g., `DT(1.2x)`, `NC(1.35x)`, `HT(0.85x)`, `DA(AR9.5/OD9)`, `WU(1.0->1.5x)`, `RD(#1234)`). Search supports both base acronyms (`mod=dt`) and parameterized rates (`mod=1.2x`).
+- **Dual Results Screen Style**: Choose between native **osu!lazer Results (V2/Classic)** and the authentic skinned **osu!stable Ranking Screen** (`ranking-panel`, `ranking-title`, grade sprites, hit judgements, mod pills, hit-error histogram, UR/avg offset, and `applause` sample).
 
 ### 3. Arbitrary Video Aspect Ratios
 - **Any Even Resolution (`360×360` to `3840×3840`)**: Not limited to `16:9` — easily render `9:16` vertical (Shorts/TikTok/Bilibili), `4:3`, `1:1` square, `21:9` ultrawide, `16:10`, `3:2`, or custom `W×H`.
@@ -36,12 +37,14 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ### 5. Draggable, Aspect-Adaptive, Community-Grade Tosu Overlays
 - **7 Community-Inspired Themes**: `Argon Lazer` (default), `Acrylic Pill`, `Tosu Minimal`, `Stream Dock`, `Sakura Glass`, `Neon Cyber`, and `Clean Light`.
-- **5 Real-Time Telemetry Widgets**:
-  - **Dan & Difficulty Badge** (auto-detected Dan tier, star rating, mods, BPM, 4D stats, peak NPS)
-  - **UR & Hit Error Bar** (live UR/cvUR, mean offset, color-coded pill timing windows & alpha-faded ticks)
+- **7 Real-Time Telemetry Widgets**:
+  - **Dan & Difficulty Badge** (SunnyXxy Star-Rating-Rebirth + `osumania_map_analyser` RC & LN Dan, 5-tier intra-dan degrees `low`..`high`, RC/LN pattern clustering with BPM/share/SV/Vibro, parameterized mods, 4D stats, peak NPS)
+  - **Real-Time Live Dan Monitor** (sliding Gaussian 90th-percentile windowed RC/LN Dan & difficulty progression with degree bar and live sparkline playhead)
+  - **UR & Hit Error Bar** (live UR/cvUR, signed mean offset, color-coded pill timing windows & alpha-faded ticks)
   - **Live PP & Hit Counter** (timed `DifficultyCalculator` live PP, FC PP, color-coded MAX/300/200/100/50/Miss buckets)
   - **Strain / Density Graph** (bright played bars vs dimmed unplayed bars with playhead)
   - **KPS Monitor** (tabular live KPS, peak KPS, total hits, live activity bar)
+  - **User-Configurable Key Overlay** (custom key labels & presets for 4K/7K/Std/Taiko, scrolling waterfall press trails, per-key hit counts, and Live/Peak/Avg KPS + total presses)
 - **Interactive Drag-and-Drop Canvas**: Drag widgets directly on a ratio-matched preview canvas (with magnetic snap guides; hold `Shift` for free placement), apply one-click layout presets (`Balanced`, `9:16 Vertical`, `Mania Symmetric`, `Bottom Dock`), and tune **overall opacity, card background opacity (down to 0% transparent), border opacity, corner radius, global scale, and per-widget opacity**. Normalized viewport coordinates keep layouts intact across any aspect ratio.
 
 ### 6. Modern Glassmorphic Rust Vector GUI
@@ -59,7 +62,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v2.0.0-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
+1. Download `OsuReplayStudio-v2.1.0-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
 4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.

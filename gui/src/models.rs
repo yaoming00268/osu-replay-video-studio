@@ -94,6 +94,11 @@ pub struct TosuOverlayConfig {
     pub dan_norm_y: f32,
     pub dan_opacity: f64,
     pub custom_dan_label: Option<String>,
+    pub show_ln_dan: bool,
+    pub always_show_ln_dan: bool,
+    pub show_pattern_analysis: bool,
+    pub show_sunny_sr: bool,
+    pub extended_dan_range: bool,
 
     pub show_ur_overlay: bool,
     pub show_hit_error_bar: bool,
@@ -128,6 +133,22 @@ pub struct TosuOverlayConfig {
     pub kps_norm_x: f32,
     pub kps_norm_y: f32,
     pub kps_opacity: f64,
+
+    // 6. Real-Time Live Dan Monitor
+    pub show_live_dan: bool,
+    pub live_dan_norm_x: f32,
+    pub live_dan_norm_y: f32,
+    pub live_dan_opacity: f64,
+    pub live_dan_window_seconds: f64,
+
+    // 7. User-Configurable Key Overlay Widget
+    pub show_key_overlay_widget: bool,
+    pub key_overlay_keys: String,
+    pub key_overlay_show_trails: bool,
+    pub key_overlay_show_kps: bool,
+    pub key_overlay_norm_x: f32,
+    pub key_overlay_norm_y: f32,
+    pub key_overlay_opacity: f64,
 }
 
 impl Default for TosuOverlayConfig {
@@ -145,11 +166,16 @@ impl Default for TosuOverlayConfig {
             show_dan_difficulty: true,
             dan_position: "TopLeft".to_string(),
             dan_offset_x: 24.0,
-            dan_offset_y: 74.0,
+            dan_offset_y: 134.0,
             dan_norm_x: 0.11,
-            dan_norm_y: 0.11,
+            dan_norm_y: 0.22,
             dan_opacity: 1.0,
             custom_dan_label: None,
+            show_ln_dan: true,
+            always_show_ln_dan: false,
+            show_pattern_analysis: true,
+            show_sunny_sr: true,
+            extended_dan_range: false,
 
             show_ur_overlay: true,
             show_hit_error_bar: true,
@@ -180,10 +206,24 @@ impl Default for TosuOverlayConfig {
             show_kps_counter: false,
             kps_position: "TopRight".to_string(),
             kps_offset_x: -24.0,
-            kps_offset_y: 108.0,
+            kps_offset_y: 156.0,
             kps_norm_x: 0.91,
-            kps_norm_y: 0.16,
+            kps_norm_y: 0.22,
             kps_opacity: 1.0,
+
+            show_live_dan: true,
+            live_dan_norm_x: 0.11,
+            live_dan_norm_y: 0.50,
+            live_dan_opacity: 1.0,
+            live_dan_window_seconds: 5.0,
+
+            show_key_overlay_widget: false,
+            key_overlay_keys: "D,F,J,K".to_string(),
+            key_overlay_show_trails: true,
+            key_overlay_show_kps: true,
+            key_overlay_norm_x: 0.89,
+            key_overlay_norm_y: 0.52,
+            key_overlay_opacity: 1.0,
         }
     }
 }
@@ -241,6 +281,7 @@ pub struct RenderConfig {
     pub show_replay_settings: bool,
     pub auto_skip_intro: bool,
     pub show_results_screen: bool,
+    pub results_screen_style: String, // "lazer" or "stable"
     pub use_skinned_results_v2: bool,
     pub results_duration_seconds: f64,
 
@@ -303,6 +344,7 @@ impl Default for RenderConfig {
             show_replay_settings: false,
             auto_skip_intro: false,
             show_results_screen: true,
+            results_screen_style: "lazer".to_string(),
             use_skinned_results_v2: true,
             results_duration_seconds: 6.0,
 
@@ -406,6 +448,7 @@ pub struct CompareSlotState {
     pub show_leaderboard: bool,
     pub auto_skip_intro: bool,
     pub show_results_screen: bool,
+    pub results_screen_style: String, // "lazer" or "stable"
     pub use_skinned_results_v2: bool,
     pub use_classic_scoring: bool,
     pub master_volume: f64,
@@ -438,6 +481,7 @@ impl Default for CompareSlotState {
             show_leaderboard: false,
             auto_skip_intro: false,
             show_results_screen: true,
+            results_screen_style: "lazer".to_string(),
             use_skinned_results_v2: true,
             use_classic_scoring: false,
             master_volume: 1.0,
@@ -950,5 +994,38 @@ mod tests {
         }
         s.migrate_legacy();
         assert_eq!(s.slots.len(), MAX_COMPARE_SLOTS);
+    }
+
+    #[test]
+    fn test_tosu_overlay_config_mania_defaults_and_compat() {
+        // Legacy JSON missing the new 4K/NK LN Dan, Pattern Analysis, Sunny SR, and Extended Dan fields
+        let legacy_json = r#"{"enabled":true,"theme":"argon_lazer","show_dan_difficulty":true}"#;
+        let parsed: TosuOverlayConfig = serde_json::from_str(legacy_json).expect("legacy json should deserialize");
+        assert!(parsed.enabled);
+        assert!(parsed.show_ln_dan);
+        assert!(!parsed.always_show_ln_dan);
+        assert!(parsed.show_pattern_analysis);
+        assert!(parsed.show_sunny_sr);
+        assert!(!parsed.extended_dan_range);
+        assert!((parsed.dan_norm_y - 0.22).abs() < 1e-6);
+        assert!((parsed.dan_offset_y - 134.0).abs() < 1e-6);
+        assert!((parsed.kps_norm_y - 0.22).abs() < 1e-6);
+        assert!((parsed.kps_offset_y - 156.0).abs() < 1e-6);
+
+        // Round-trip with custom toggles
+        let custom = TosuOverlayConfig {
+            enabled: true,
+            show_ln_dan: true,
+            always_show_ln_dan: true,
+            show_pattern_analysis: false,
+            show_sunny_sr: true,
+            extended_dan_range: true,
+            ..Default::default()
+        };
+        let ser = serde_json::to_string(&custom).expect("serialize");
+        let de: TosuOverlayConfig = serde_json::from_str(&ser).expect("deserialize");
+        assert!(de.always_show_ln_dan);
+        assert!(!de.show_pattern_analysis);
+        assert!(de.extended_dan_range);
     }
 }

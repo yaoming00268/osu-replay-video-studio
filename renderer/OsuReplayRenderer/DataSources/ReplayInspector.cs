@@ -95,7 +95,7 @@ public static class ReplayInspector
                 IsLazerReplay = header.Version >= 30000000,
                 BeatmapMd5 = header.BeatmapMd5,
                 PlayerName = info.User?.Username ?? header.PlayerName,
-                Mods = info.Mods.Select(m => m.Acronym).ToArray(),
+                Mods = ModDisplayFormatter.FormatOsuMods(info.Mods),
                 LegacyMods = header.LegacyMods,
                 TotalScore = info.TotalScore > 0 ? info.TotalScore : header.TotalScore,
                 MaxCombo = info.MaxCombo > 0 ? info.MaxCombo : header.MaxCombo,

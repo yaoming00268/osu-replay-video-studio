@@ -791,6 +791,7 @@ impl OsuReplayStudioApp {
             c.show_leaderboard = slot.show_leaderboard;
             c.auto_skip_intro = slot.auto_skip_intro;
             c.show_results_screen = slot.show_results_screen;
+            c.results_screen_style = slot.results_screen_style.clone();
             c.use_skinned_results_v2 = slot.use_skinned_results_v2;
             c.use_classic_scoring = slot.use_classic_scoring;
             c.master_volume = slot.master_volume;

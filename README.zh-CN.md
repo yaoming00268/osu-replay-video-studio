@@ -8,7 +8,7 @@
 
 一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-## 核心特性（v2.0.0）
+## 核心特性（v2.1.0）
 
 ### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
 - **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
@@ -19,9 +19,11 @@
 
 ### 2. 类 osu!lazer 三级谱面库 & 异步曲绘封面
 - **`osu!lazer` 与 `osu!stable` 独立分库**：只读读取 `osu!lazer`（`client.realm` + `files/`）与 `osu!stable`（`osu!.db`、`scores.db`、`collection.db`、`Data/r/*.osr`、`Songs/`、`Skins/`），不锁游戏数据库，可边玩边读。
-- **异步曲绘封面缓存**：后台线程自动解码无扩展名 `osu!lazer` 哈希曲绘与 `osu!stable` `.osu` `[Events]` 封面（支持 JPG/PNG/WebP/BMP），内置 LRU 显存纹理缓存，流畅浏览上万张谱面。
+- **自适应等比曲绘封面**：后台线程解码无扩展名 `osu!lazer` 哈希曲绘与 `osu!stable` `.osu` `[Events]` 封面（JPG/PNG/WebP/BMP），采用标准 `object-fit: cover` UV 居中裁切（零拉伸压缩），内置 LRU 显存纹理缓存，流畅浏览上万张谱面。
 - **三级层级浏览**：仿 osu!lazer 的 **谱面列表（曲绘封面卡片 + 星级谱条）→ 该谱面难度列表（封面头图 + 难度详情卡）→ 该难度本地成绩列表**（同时保留「全部本地成绩」视图）。
 - **官方搜索与筛选语法**：完整支持 `star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、减号排除（`-7k`）、引号短语、收藏夹筛选、多字段排序，支持单键导出及跨库多选批量入队。
+- **参数化模组显示**：在成绩列表、回放摘要、实时插件与结算界面完整展示模组自定义参数（如 `DT(1.2x)`、`NC(1.35x)`、`HT(0.85x)`、`DA(AR9.5/OD9)`、`WU(1.0->1.5x)`、`RD(#1234)`），搜索同时支持缩写（`mod=dt`）与参数值（`mod=1.2x`）。
+- **双版本结算界面风格**：可自由切换 **osu!lazer 结算界面（V2/Classic）** 与 **osu!stable 皮肤化经典结算界面**（自动读取 `ranking-panel`、`ranking-title`、评级贴图、判定图标、参数化模组徽章、击打误差直方图、UR/平均延迟与 `applause` 音效）。
 - **本地排行榜与真实玩家头像**：读取本地成绩生成左侧游玩排行榜，自动抓取并本地缓存玩家头像（`https://a.ppy.sh/{id}`）。
 
 ### 3. 任意视频比例自由调节
@@ -36,12 +38,14 @@
 
 ### 5. 社区审美类 Tosu 插件（自由拖拽 + 比例自适应 + 透明度精调）
 - **7 套社区风格主题**：`Argon Lazer`（默认竞技风）、`Acrylic Pill`（圆润毛玻璃）、`Tosu Minimal`（透明悬浮极简）、`Stream Dock`（主播信息条）、`Sakura Glass`（樱雾柔粉）、`Neon Cyber`（赛博霓虹）、`Clean Light`（晴空浅色）。
-- **5 大实时数据组件**：
-  - **谱面段位与难度面板**（自动识别/推算段位、星级、Mod、BPM、四维与峰值 NPS）
-  - **UR 与击打误差条**（实时 UR/cvUR、平均偏差、圆角分色窗口与淡出刻度）
+- **7 大实时数据组件**：
+  - **谱面段位与难度面板**（集成 SunnyXxy Star-Rating-Rebirth 与 `osumania_map_analyser` 社区开源算法，支持 4K/6K/7K RC & LN 段位、5 档难度程度 `low`~`high`、键型聚类与 BPM/占比/SV/Vibro 识别、参数化模组与四维数据）
+  - **实时段位监控（Live Dan）**（基于滑动高斯加权 90 分位难度的全曲实时 RC/LN 段位走势、5 档进度条与 sparkline 播放指针）
+  - **UR 与击打误差条**（实时 UR/cvUR、带正负号平均偏差、圆角分色窗口与淡出刻度）
   - **实时 PP 与分色判定计数**（基于 `DifficultyCalculator.CalculateTimed` 的实时 PP / FC PP 与 MAX/300/200/100/50/Miss 色点统计）
   - **难度密度曲线（Strain Graph）**（已播高亮/未播暗化柱状图 + 实时播放指针）
   - **实时按键速率（KPS Monitor）**（等宽数字、峰值、总击打数与动态活动条）
+  - **自定义键位与 KPS 显示（Key Overlay）**（用户自定义键位标签及 4K/7K/Std/Taiko 快捷预设、可选滚动按键轨迹、单键累计计数及 Live/Peak/Avg KPS 与总按键数）
 - **交互式拖拽画布**：与当前视频比例同步的可视化拖拽编辑（支持磁吸对齐，按住 `Shift` 自由微调），内置 `默认均衡`、`竖屏 9:16`、`Mania 左右对称`、`底栏极简` 布局预设；支持独立调节 **整体不透明度、卡片背景透明（可降至 0% 纯文字悬浮）、边框透明、圆角半径与单组件独立透明度**，切换视频比例后组件自动适配防出界。
 
 ### 6. 现代化毛玻璃 Rust 矢量 GUI
@@ -59,7 +63,7 @@
 
 ## 快速使用（便携分发包）
 
-1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.0.0-win-x64.zip`。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.0-win-x64.zip`。
 2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
 4. 可直接在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可以直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。

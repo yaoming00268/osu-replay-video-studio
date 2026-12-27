@@ -354,21 +354,16 @@ fn render_beatmap_set_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gl
                     let p = ui.painter().with_clip_rect(rect);
                     let rnd = Rounding::same(9.0);
 
-                    // Background cover art (async cached) or sleek procedural gradient fallback
+                    // Background cover art (async cached, natural aspect ratio with CSS cover UV crop — zero stretching!)
                     let cover_tex = app.cover_cache.request_cover(
                         &group.set_key,
                         &rep.background_path,
                         &rep.osu_file_path,
-                        320,
-                        120,
+                        512,
                     );
                     if let Some(tex) = cover_tex {
-                        p.image(
-                            tex.id(),
-                            rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), rect.size());
+                        p.image(tex.id(), rect, uv, Color32::WHITE);
                     } else {
                         let base_tint = ranked_accent_color(&rep.ranked_status_name);
                         p.rect_filled(rect, rnd, Color32::from_rgb(24, 28, 44));
@@ -522,16 +517,15 @@ fn render_difficulty_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gla
         let bp = ui.painter().with_clip_rect(brect);
         let rnd = Rounding::same(9.0);
 
-        let hero_key = format!("hero_{}", group.set_key);
         let hero_tex = app.cover_cache.request_cover(
-            &hero_key,
+            &group.set_key,
             &rep.background_path,
             &rep.osu_file_path,
-            480,
-            160,
+            512,
         );
         if let Some(tex) = hero_tex {
-            bp.image(tex.id(), brect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), brect.size());
+            bp.image(tex.id(), brect, uv, Color32::WHITE);
         } else {
             bp.rect_filled(brect, rnd, Color32::from_rgb(28, 32, 50));
         }

@@ -39,19 +39,34 @@ public sealed class TosuOverlayConfig
     public float DanOffsetX { get; set; } = 24f;
 
     [JsonPropertyName("dan_offset_y")]
-    public float DanOffsetY { get; set; } = 74f;
+    public float DanOffsetY { get; set; } = 134f;
 
     [JsonPropertyName("dan_norm_x")]
     public float DanNormX { get; set; } = 0.11f;
 
     [JsonPropertyName("dan_norm_y")]
-    public float DanNormY { get; set; } = 0.11f;
+    public float DanNormY { get; set; } = 0.22f;
 
     [JsonPropertyName("dan_opacity")]
     public double DanOpacity { get; set; } = 1.0;
 
     [JsonPropertyName("custom_dan_label")]
     public string? CustomDanLabel { get; set; }
+
+    [JsonPropertyName("show_ln_dan")]
+    public bool ShowLnDan { get; set; } = true;
+
+    [JsonPropertyName("always_show_ln_dan")]
+    public bool AlwaysShowLnDan { get; set; } = false;
+
+    [JsonPropertyName("show_pattern_analysis")]
+    public bool ShowPatternAnalysis { get; set; } = true;
+
+    [JsonPropertyName("show_sunny_sr")]
+    public bool ShowSunnySr { get; set; } = true;
+
+    [JsonPropertyName("extended_dan_range")]
+    public bool ExtendedDanRange { get; set; } = false;
 
     // 2. UR & Hit Error Monitor
     [JsonPropertyName("show_ur_overlay")]
@@ -136,16 +151,54 @@ public sealed class TosuOverlayConfig
     public float KpsOffsetX { get; set; } = -24f;
 
     [JsonPropertyName("kps_offset_y")]
-    public float KpsOffsetY { get; set; } = 108f;
+    public float KpsOffsetY { get; set; } = 156f;
 
     [JsonPropertyName("kps_norm_x")]
     public float KpsNormX { get; set; } = 0.91f;
 
     [JsonPropertyName("kps_norm_y")]
-    public float KpsNormY { get; set; } = 0.16f;
+    public float KpsNormY { get; set; } = 0.22f;
 
     [JsonPropertyName("kps_opacity")]
     public double KpsOpacity { get; set; } = 1.0;
+
+    // 6. Real-Time Live Dan Monitor
+    [JsonPropertyName("show_live_dan")]
+    public bool ShowLiveDan { get; set; } = true;
+
+    [JsonPropertyName("live_dan_norm_x")]
+    public float LiveDanNormX { get; set; } = 0.11f;
+
+    [JsonPropertyName("live_dan_norm_y")]
+    public float LiveDanNormY { get; set; } = 0.50f;
+
+    [JsonPropertyName("live_dan_opacity")]
+    public double LiveDanOpacity { get; set; } = 1.0;
+
+    [JsonPropertyName("live_dan_window_seconds")]
+    public double LiveDanWindowSeconds { get; set; } = 5.0;
+
+    // 7. User-Configurable Key Overlay Widget
+    [JsonPropertyName("show_key_overlay_widget")]
+    public bool ShowKeyOverlayWidget { get; set; } = false;
+
+    [JsonPropertyName("key_overlay_keys")]
+    public string KeyOverlayKeys { get; set; } = "D,F,J,K";
+
+    [JsonPropertyName("key_overlay_show_trails")]
+    public bool KeyOverlayShowTrails { get; set; } = true;
+
+    [JsonPropertyName("key_overlay_show_kps")]
+    public bool KeyOverlayShowKps { get; set; } = true;
+
+    [JsonPropertyName("key_overlay_norm_x")]
+    public float KeyOverlayNormX { get; set; } = 0.89f;
+
+    [JsonPropertyName("key_overlay_norm_y")]
+    public float KeyOverlayNormY { get; set; } = 0.52f;
+
+    [JsonPropertyName("key_overlay_opacity")]
+    public double KeyOverlayOpacity { get; set; } = 1.0;
 }
 
 public sealed class CompareRenderConfig
