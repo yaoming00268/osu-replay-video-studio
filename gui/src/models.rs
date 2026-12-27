@@ -240,6 +240,7 @@ pub struct RenderConfig {
     pub preferred_beatmap_source: String,
     pub client_mode: String,
     pub use_classic_scoring: bool,
+    pub scoring_version: String, // "auto", "v1", "v2", "v3"
     pub tosu_overlay: Option<TosuOverlayConfig>,
     pub comparison_label: Option<String>,
     pub output_path: String,
@@ -303,6 +304,7 @@ impl Default for RenderConfig {
             preferred_beatmap_source: "auto".to_string(),
             client_mode: "auto".to_string(),
             use_classic_scoring: false,
+            scoring_version: "auto".to_string(),
             tosu_overlay: Some(TosuOverlayConfig::default()),
             comparison_label: None,
             output_path: String::new(),
@@ -451,6 +453,7 @@ pub struct CompareSlotState {
     pub results_screen_style: String, // "lazer" or "stable"
     pub use_skinned_results_v2: bool,
     pub use_classic_scoring: bool,
+    pub scoring_version: String,
     pub master_volume: f64,
     pub music_volume: f64,
     pub keysound_volume: f64,
@@ -484,6 +487,7 @@ impl Default for CompareSlotState {
             results_screen_style: "lazer".to_string(),
             use_skinned_results_v2: true,
             use_classic_scoring: false,
+            scoring_version: "auto".to_string(),
             master_volume: 1.0,
             music_volume: 0.75,
             keysound_volume: 0.90,
@@ -1027,5 +1031,22 @@ mod tests {
         assert!(de.always_show_ln_dan);
         assert!(!de.show_pattern_analysis);
         assert!(de.extended_dan_range);
+    }
+
+    #[test]
+    fn test_scoring_version_defaults_and_roundtrip() {
+        let legacy = r#"{"replay_path":"test.osr"}"#;
+        let parsed: RenderConfig = serde_json::from_str(legacy).expect("parse legacy RenderConfig");
+        assert_eq!(parsed.scoring_version, "auto");
+
+        let custom = RenderConfig {
+            scoring_version: "v1".to_string(),
+            use_classic_scoring: true,
+            ..Default::default()
+        };
+        let ser = serde_json::to_string(&custom).expect("serialize");
+        let de: RenderConfig = serde_json::from_str(&ser).expect("deserialize");
+        assert_eq!(de.scoring_version, "v1");
+        assert!(de.use_classic_scoring);
     }
 }

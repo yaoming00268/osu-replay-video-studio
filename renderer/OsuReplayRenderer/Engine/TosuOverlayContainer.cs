@@ -13,7 +13,9 @@ using osu.Game.Rulesets;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Scoring;
+using osu.Game.Scoring;
 using osu.Game.Screens.Play;
 using OsuReplayRenderer.DataSources;
 using OsuReplayRenderer.Engine.Mania;
@@ -46,6 +48,12 @@ namespace OsuReplayRenderer.Engine
         private Player? hookedPlayer;
         private ScoreProcessor? hookedScoreProcessor;
         private Action<JudgementResult>? judgementAction;
+        private Action<JudgementResult>? judgementRevertedAction;
+        private readonly PerformanceCalculator? performanceCalculator;
+        private readonly Mod[] clonedMods;
+        private readonly ScoreInfo liveScoreInfo;
+        private static readonly FieldInfo? LastAppliedResultField =
+            typeof(JudgementProcessor).GetField("lastAppliedResult", BindingFlags.Instance | BindingFlags.NonPublic);
         private readonly object pendingLock = new();
         private readonly List<CapturedJudgement> pendingJudgements = new();
 
@@ -208,6 +216,14 @@ namespace OsuReplayRenderer.Engine
             this.comparisonLabel = string.IsNullOrWhiteSpace(comparisonLabel) ? null : comparisonLabel.Trim();
             this.keyTimeline = keyTimeline;
 
+            clonedMods = this.mods.Select(m => m.DeepClone()).ToArray();
+            performanceCalculator = this.ruleset.CreatePerformanceCalculator();
+            liveScoreInfo = new ScoreInfo
+            {
+                Ruleset = this.ruleset.RulesetInfo,
+                Mods = clonedMods
+            };
+
             theme = ResolveTheme(this.cfg.Theme);
 
             RelativeSizeAxes = Axes.Both;
@@ -257,7 +273,8 @@ namespace OsuReplayRenderer.Engine
             hookedPlayer = player;
             hookedScoreProcessor = scoreProcessor;
 
-            judgementAction = res => OnNewJudgement(hookedScoreProcessor, res);
+            judgementAction = res => OnJudgementChanged(res, isReverted: false);
+            judgementRevertedAction = res => OnJudgementChanged(res, isReverted: true);
             try
             {
                 hookedScoreProcessor.NewJudgement += judgementAction;
@@ -266,6 +283,22 @@ namespace OsuReplayRenderer.Engine
             {
                 // Keep replay playback resilient even if a custom ruleset overrides event access.
                 judgementAction = null;
+            }
+
+            try
+            {
+                hookedScoreProcessor.JudgementReverted += judgementRevertedAction;
+            }
+            catch
+            {
+                judgementRevertedAction = null;
+            }
+
+            // Mirror PerformancePointsCounter.LoadComplete: immediately sync if judgements already exist.
+            if (hookedScoreProcessor.JudgedHits > 0)
+            {
+                var lastResult = LastAppliedResultField?.GetValue(hookedScoreProcessor) as JudgementResult;
+                UpdateLazerPerformance(lastResult);
             }
         }
 
@@ -402,27 +435,31 @@ namespace OsuReplayRenderer.Engine
 
         private void UnhookCurrentPlayer()
         {
-            if (hookedScoreProcessor != null && judgementAction != null)
+            if (hookedScoreProcessor != null)
             {
-                try
+                if (judgementAction != null)
                 {
-                    hookedScoreProcessor.NewJudgement -= judgementAction;
+                    try { hookedScoreProcessor.NewJudgement -= judgementAction; } catch { }
                 }
-                catch { }
+                if (judgementRevertedAction != null)
+                {
+                    try { hookedScoreProcessor.JudgementReverted -= judgementRevertedAction; } catch { }
+                }
             }
 
             hookedScoreProcessor = null;
             hookedPlayer = null;
             judgementAction = null;
+            judgementRevertedAction = null;
         }
 
-        private void OnNewJudgement(object? sender, JudgementResult result)
+        private void OnJudgementChanged(JudgementResult? result, bool isReverted)
         {
-            if (result == null)
-                return;
+            // Ported directly from osu.Game.Screens.Play.HUD.PerformancePointsCounter.onJudgementChanged:
+            // update live PP & exact ScoreProcessor stats on EVERY judgement and revert (including slider ticks/tails/bonus).
+            UpdateLazerPerformance(result);
 
-            // Strict primary hit-result filtering
-            if (!IsPrimaryHitResult(result.Type))
+            if (isReverted || result == null || !IsPrimaryHitResult(result.Type))
                 return;
 
             double timeMs = result.HitObject?.StartTime ?? currentGameplayTimeMs;
@@ -431,6 +468,76 @@ namespace OsuReplayRenderer.Engine
             lock (pendingLock)
             {
                 pendingJudgements.Add(new CapturedJudgement(result.Type, timeMs, timeOffsetMs));
+            }
+        }
+
+        private DifficultyAttributes? GetAttributeAtTime(JudgementResult judgement)
+        {
+            var timed = analysis.TimedDifficultyAttributes;
+            if (timed == null || timed.Count == 0 || judgement.HitObject == null)
+                return null;
+
+            int attribIndex = timed.BinarySearch(new TimedDifficultyAttributes(judgement.HitObject.GetEndTime(), null!));
+            if (attribIndex < 0)
+                attribIndex = ~attribIndex - 1;
+
+            return timed[Math.Clamp(attribIndex, 0, timed.Count - 1)].Attributes;
+        }
+
+        private void SyncScoreProcessorState()
+        {
+            if (hookedScoreProcessor == null)
+                return;
+
+            try
+            {
+                currentCombo = hookedScoreProcessor.Combo.Value;
+                maxCombo = hookedScoreProcessor.HighestCombo.Value;
+                currentAccuracy = Math.Clamp(hookedScoreProcessor.Accuracy.Value, 0.0, 1.0);
+
+                var stats = hookedScoreProcessor.Statistics;
+                countPerfect = stats.GetValueOrDefault(HitResult.Perfect);
+                countGreat = stats.GetValueOrDefault(HitResult.Great);
+                countGood = stats.GetValueOrDefault(HitResult.Good);
+                countOk = stats.GetValueOrDefault(HitResult.Ok);
+                countMeh = stats.GetValueOrDefault(HitResult.Meh);
+                countMiss = stats.GetValueOrDefault(HitResult.Miss);
+            }
+            catch
+            {
+                // Graceful fallback if ScoreProcessor is mid-dispose
+            }
+        }
+
+        private void UpdateLazerPerformance(JudgementResult? judgement)
+        {
+            if (hookedScoreProcessor == null)
+                return;
+
+            SyncScoreProcessorState();
+
+            if (hookedScoreProcessor.JudgedHits <= 0 || judgement == null)
+            {
+                livePp = 0.0;
+                return;
+            }
+
+            try
+            {
+                var attrib = GetAttributeAtTime(judgement);
+                if (attrib == null || performanceCalculator == null)
+                    return;
+
+                hookedScoreProcessor.PopulateScore(liveScoreInfo);
+                liveScoreInfo.Mods = clonedMods;
+
+                var perf = performanceCalculator.Calculate(liveScoreInfo, attrib);
+                if (perf != null && double.IsFinite(perf.Total))
+                    livePp = Math.Max(0.0, perf.Total);
+            }
+            catch
+            {
+                // Keep live PP resilient on unusual custom rulesets/converts
             }
         }
 
@@ -467,8 +574,6 @@ namespace OsuReplayRenderer.Engine
             {
                 ApplyJudgement(j);
             }
-
-            RecomputeAccuracyAndPp();
         }
 
         private void ApplyJudgement(CapturedJudgement j)
@@ -476,53 +581,18 @@ namespace OsuReplayRenderer.Engine
             switch (j.Result)
             {
                 case HitResult.Perfect:
-                    countPerfect++;
-                    currentCombo++;
-                    hitTimestampsMs.Add(j.TimeMs);
-                    if (double.IsFinite(j.TimeOffsetMs))
-                        AddHitError(j.TimeMs, j.TimeOffsetMs, j.Result);
-                    break;
-
                 case HitResult.Great:
-                    countGreat++;
-                    currentCombo++;
-                    hitTimestampsMs.Add(j.TimeMs);
-                    if (double.IsFinite(j.TimeOffsetMs))
-                        AddHitError(j.TimeMs, j.TimeOffsetMs, j.Result);
-                    break;
-
                 case HitResult.Good:
-                    countGood++;
-                    currentCombo++;
-                    hitTimestampsMs.Add(j.TimeMs);
-                    if (double.IsFinite(j.TimeOffsetMs))
-                        AddHitError(j.TimeMs, j.TimeOffsetMs, j.Result);
-                    break;
-
                 case HitResult.Ok:
-                    countOk++;
-                    currentCombo++;
-                    hitTimestampsMs.Add(j.TimeMs);
-                    if (double.IsFinite(j.TimeOffsetMs))
-                        AddHitError(j.TimeMs, j.TimeOffsetMs, j.Result);
-                    break;
-
                 case HitResult.Meh:
-                    countMeh++;
-                    currentCombo++;
                     hitTimestampsMs.Add(j.TimeMs);
                     if (double.IsFinite(j.TimeOffsetMs))
                         AddHitError(j.TimeMs, j.TimeOffsetMs, j.Result);
                     break;
 
                 case HitResult.Miss:
-                    countMiss++;
-                    currentCombo = 0;
                     break;
             }
-
-            if (currentCombo > maxCombo)
-                maxCombo = currentCombo;
         }
 
         private void AddHitError(double timeMs, double offsetMs, HitResult result)
@@ -560,28 +630,7 @@ namespace OsuReplayRenderer.Engine
 
         private void SyncFromScoreProcessorFallback()
         {
-            if (hookedScoreProcessor == null)
-                return;
-
-            try
-            {
-                // Keep combo/accuracy grounded in ScoreProcessor when judgement events lag behind on seek
-                int spCombo = hookedScoreProcessor.Combo.Value;
-                if (spCombo > currentCombo && spCombo > 0)
-                    currentCombo = spCombo;
-
-                int spHighest = hookedScoreProcessor.HighestCombo.Value;
-                if (spHighest > maxCombo)
-                    maxCombo = spHighest;
-
-                int totalPrimary = GetTotalJudgements();
-                if (totalPrimary == 0 && hookedScoreProcessor.Accuracy.Value > 0)
-                    currentAccuracy = Math.Clamp(hookedScoreProcessor.Accuracy.Value, 0.0, 1.0);
-            }
-            catch
-            {
-                // Graceful fallback
-            }
+            SyncScoreProcessorState();
         }
 
         private void ResetTelemetryForSeek(double newTimeMs)
@@ -2330,37 +2379,6 @@ namespace OsuReplayRenderer.Engine
         private int GetTotalJudgements()
         {
             return countPerfect + countGreat + countGood + countOk + countMeh + countMiss;
-        }
-
-        private void RecomputeAccuracyAndPp()
-        {
-            int total = GetTotalJudgements();
-            if (total <= 0)
-            {
-                currentAccuracy = 1.0;
-                livePp = 0;
-                return;
-            }
-
-            double weightedHits =
-                (countPerfect + countGreat) * 300.0 +
-                countGood * 200.0 +
-                countOk * 100.0 +
-                countMeh * 50.0;
-
-            currentAccuracy = Math.Clamp(weightedHits / (total * 300.0), 0.0, 1.0);
-
-            // Smooth progressive PP approximation anchored to analysis.MaxSsPp
-            double maxSs = analysis.MaxSsPp > 0 ? analysis.MaxSsPp : Math.Pow(Math.Max(1.0, analysis.ModdedStarRating), 2.1) * 14.0;
-            double progress = analysis.BeatmapLengthMs > 0
-                ? Math.Clamp(currentGameplayTimeMs / analysis.BeatmapLengthMs, 0.0, 1.0)
-                : Math.Clamp(total / 200.0, 0.0, 1.0);
-
-            double accScale = Math.Pow(currentAccuracy, 3.2);
-            double missPenalty = Math.Pow(0.97, countMiss);
-            double ramp = 0.12 + 0.88 * Math.Pow(Math.Max(progress, 0.02), 0.65);
-
-            livePp = Math.Max(0.0, maxSs * accScale * missPenalty * ramp);
         }
 
         private double ComputeUnstableRate(out double meanMs, out double stdDevMs)

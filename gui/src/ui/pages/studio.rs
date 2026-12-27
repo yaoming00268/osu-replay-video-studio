@@ -116,7 +116,32 @@ fn render_input_and_skin_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &G
                     }
                 });
 
-            ui.checkbox(&mut app.config.use_classic_scoring, "Stable Classic 经典计分显示");
+            ui.label("计分规则:")
+                .on_hover_text("强制按所选版本重算 cb、面条(LN)、黄彩、Acc、分数与结算（不受原回放打在哪个客户端影响）");
+            let sv_opts = [
+                ("auto", "跟随回放 (Auto)"),
+                ("v1", "v1 (ScoreV1 经典)"),
+                ("v2", "v2 (ScoreV2)"),
+                ("v3", "v3 (osu!lazer)"),
+            ];
+            let cur_sv = sv_opts
+                .iter()
+                .find(|(k, _)| *k == app.config.scoring_version)
+                .map(|(_, l)| *l)
+                .unwrap_or("跟随回放 (Auto)");
+            egui::ComboBox::from_id_salt("studio_scoring_version")
+                .selected_text(cur_sv)
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (k, l) in sv_opts {
+                        if ui
+                            .selectable_value(&mut app.config.scoring_version, k.to_string(), l)
+                            .clicked()
+                        {
+                            app.config.use_classic_scoring = k == "v1";
+                        }
+                    }
+                });
         });
 
         ui.add_space(4.0);

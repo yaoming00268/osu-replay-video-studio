@@ -8,11 +8,12 @@
 
 一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-## 核心特性（v2.1.0）
+## 核心特性（v2.1.1）
 
 ### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
 - **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
-- **4 模式全支持 + Classic 计分**：完整支持 `osu!`、`osu!taiko`、`osu!catch`、`osu!mania`（含转谱）以及 `osu!stable` Classic 经典计分显示。
+- **可选 `v1` / `v2` / `v3 (lazer)` 三种计分规则重算**：无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、面条（LN）合并判定、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面。
+- **直接复用 osu!lazer 原生实时 PP 引擎**：完整移植 `PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP），全 4 模式实时 PP 与判定统计与游戏内原生 HUD 严格一致。
 - **确定性零抖动时钟**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），彻底消除背景视频解码或帧延迟造成的游玩画面卡顿。
 - **后台静默渲染**：全程无弹窗、不抢焦点、扬声器静音输出。
 - **24-bit 无损音频与 Key 音混音**：基于 `ManagedBass` + `BassFx` 的离线确定性混音，支持 DT/HT/NC 变速、总音量/音乐/打击音独立调节与偏移校准，提供 **原音频无损直出 / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM 自动适配 Opus 256k）。
@@ -63,7 +64,7 @@
 
 ## 快速使用（便携分发包）
 
-1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.0-win-x64.zip`。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.1-win-x64.zip`。
 2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
 4. 可直接在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可以直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。

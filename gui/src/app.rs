@@ -794,6 +794,7 @@ impl OsuReplayStudioApp {
             c.results_screen_style = slot.results_screen_style.clone();
             c.use_skinned_results_v2 = slot.use_skinned_results_v2;
             c.use_classic_scoring = slot.use_classic_scoring;
+            c.scoring_version = slot.scoring_version.clone();
             c.master_volume = slot.master_volume;
             c.music_volume = slot.music_volume;
             c.keysound_volume = slot.keysound_volume;

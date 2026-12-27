@@ -78,18 +78,20 @@ public static class DanAndDifficultyAnalyzer
         }
         rate = Math.Clamp(rate, 0.25, 4.0);
 
+        var clonedMods = mods.Select(m => m.DeepClone()).ToArray();
         DifficultyAttributes? diffAttrs = null;
         var timedAttrs = new List<TimedDifficultyAttributes>();
         double moddedSr = summary.StarRating;
         try
         {
             var calc = ruleset.CreateDifficultyCalculator(workingBeatmap);
-            diffAttrs = calc.Calculate(mods);
+            diffAttrs = calc.Calculate(clonedMods);
             if (diffAttrs != null && diffAttrs.StarRating > 0)
                 moddedSr = Math.Round(diffAttrs.StarRating, 2);
             try
             {
-                timedAttrs = calc.CalculateTimed(mods);
+                timedAttrs = calc.CalculateTimed(clonedMods);
+                timedAttrs.Sort((a, b) => a.Time.CompareTo(b.Time));
             }
             catch { }
         }
@@ -98,7 +100,7 @@ public static class DanAndDifficultyAnalyzer
         IBeatmap? playable = null;
         try
         {
-            playable = workingBeatmap.GetPlayableBeatmap(ruleset.RulesetInfo, mods);
+            playable = workingBeatmap.GetPlayableBeatmap(ruleset.RulesetInfo, clonedMods);
         }
         catch { }
 
@@ -284,18 +286,47 @@ public static class DanAndDifficultyAnalyzer
                 var perfCalc = ruleset.CreatePerformanceCalculator();
                 if (perfCalc != null)
                 {
+                    var sp = ruleset.CreateScoreProcessor();
+                    foreach (var m in clonedMods)
+                    {
+                        if (m is IApplicableToScoreProcessor ap)
+                            ap.ApplyToScoreProcessor(sp);
+                    }
+                    sp.ApplyBeatmap(playable);
+
                     var ssScore = new osu.Game.Scoring.ScoreInfo(workingBeatmap.BeatmapInfo, ruleset.RulesetInfo)
                     {
-                        Accuracy = 1.0,
-                        MaxCombo = diffAttrs.MaxCombo > 0 ? diffAttrs.MaxCombo : playable.HitObjects.Count,
-                        Mods = mods.ToArray(),
-                        TotalScore = 1_000_000
+                        Mods = clonedMods
                     };
-                    if (modeId == 3)
-                        ssScore.Statistics[osu.Game.Rulesets.Scoring.HitResult.Perfect] = playable.HitObjects.Count;
-                    else
-                        ssScore.Statistics[osu.Game.Rulesets.Scoring.HitResult.Great] = playable.HitObjects.Count;
 
+                    try
+                    {
+                        var simMethod = typeof(osu.Game.Rulesets.Scoring.JudgementProcessor)
+                            .GetMethod("SimulateAutoplay", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                        if (simMethod != null)
+                        {
+                            simMethod.Invoke(sp, new object[] { playable });
+                            sp.PopulateScore(ssScore);
+                        }
+                        else
+                        {
+                            throw new MissingMethodException("SimulateAutoplay");
+                        }
+                    }
+                    catch
+                    {
+                        ssScore.Accuracy = 1.0;
+                        ssScore.MaxCombo = sp.MaximumCombo > 0 ? sp.MaximumCombo : diffAttrs.MaxCombo;
+                        ssScore.Statistics.Clear();
+                        ssScore.MaximumStatistics.Clear();
+                        foreach (var kv in sp.MaximumStatistics)
+                        {
+                            ssScore.Statistics[kv.Key] = kv.Value;
+                            ssScore.MaximumStatistics[kv.Key] = kv.Value;
+                        }
+                    }
+
+                    ssScore.Mods = clonedMods;
                     var perf = perfCalc.Calculate(ssScore, diffAttrs);
                     if (perf != null && double.IsFinite(perf.Total))
                         maxSsPp = Math.Round(perf.Total, 1);

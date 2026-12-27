@@ -143,6 +143,13 @@ public sealed class RenderConfig
     [JsonPropertyName("use_classic_scoring")]
     public bool UseClassicScoring { get; set; } = false;
 
+    // "auto" (follow replay), "v1" (ScoreV1 / Classic), "v2" (ScoreV2), "v3" (osu!lazer)
+    [JsonPropertyName("scoring_version")]
+    public string ScoringVersion { get; set; } = "auto";
+
+    public string ResolveEffectiveScoringVersion() =>
+        Engine.ScoringVersionHelper.Normalize(ScoringVersion, UseClassicScoring);
+
     // Optional tosu-style overlay plugins
     [JsonPropertyName("tosu_overlay")]
     public TosuOverlayConfig? TosuOverlay { get; set; }

@@ -8,11 +8,12 @@
 
 A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
 
-## Key Features (v2.1.0)
+## Key Features (v2.1.1)
 
 ### 1. Direct osu!lazer Engine & Dual Client Support
 - **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
-- **All 4 Game Modes + Classic Scoring**: Full support for `osu!`, `osu!taiko`, `osu!catch`, and `osu!mania` (including converts) with optional `osu!stable` Classic scoring display.
+- **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`)**: Force any replay (regardless of which client it was set on) to re-judge and render under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including full osu!mania v1 combined LN (long note) judgements, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen.
+- **Native osu!lazer Live PP Engine**: Ports `PerformancePointsCounter` (`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP) for exact real-time PP, accuracy, and judgement tracking across all 4 modes.
 - **Deterministic Zero-Jitter Clock**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter), eliminating stuttering regardless of video decoding or encoding speed.
 - **Silent Off-Screen Rendering**: Renders completely in the background with zero popup windows and muted live speakers.
 - **24-bit Lossless Audio & Keysound Mixing**: Offline deterministic `ManagedBass` + `BassFx` mixdown supporting DT/HT/NC speed mods, independent master/music/keysound volumes, audio offset, and **Original Stream Copy / 24-bit FLAC / PCM / ALAC / AAC 320k–192k** (auto-clamped to Opus 256k for WebM).
@@ -62,7 +63,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v2.1.0-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
+1. Download `OsuReplayStudio-v2.1.1-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
 4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.
