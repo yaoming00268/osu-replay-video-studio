@@ -114,8 +114,20 @@ public sealed class ManiaV1ScoreTracker : IDisposable
 
     private readonly ScoreProcessor scoreProcessor;
     private readonly Dictionary<HitObject, HoldNote> holdNoteLookup = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(int Column, int TimeMs), HoldNote> headFallbackLookup = new();
+    private readonly Dictionary<(int Column, int TimeMs), HoldNote> tailFallbackLookup = new();
+    private readonly Dictionary<(int Column, int TimeMs), HoldNote> bodyFallbackLookup = new();
     private readonly Dictionary<HoldNote, HoldNoteState> holdStates = new(ReferenceEqualityComparer.Instance);
     private readonly int totalV1Notes;
+    private readonly int riceNoteCount;
+    private readonly int holdNoteCount;
+
+    public int TotalV1Notes => totalV1Notes;
+    public int RiceNoteCount => riceNoteCount;
+    public int HoldNoteCount => holdNoteCount;
+    public int JudgedV1Notes => judgedV1Notes;
+    public long CurrentV1Score => currentV1Score;
+    public double CurrentV1Accuracy => currentV1Accuracy;
 
     private readonly double wPerfect;
     private readonly double wGreat;
@@ -132,6 +144,8 @@ public sealed class ManiaV1ScoreTracker : IDisposable
     private int count50;
     private int countMiss;
     private int judgedV1Notes;
+    private int bodyBrokenCount;
+    private int tailMissCount;
 
     private int v1Combo;
     private int v1MaxCombo;
@@ -155,22 +169,58 @@ public sealed class ManiaV1ScoreTracker : IDisposable
         this.scoreProcessor = scoreProcessor ?? throw new ArgumentNullException(nameof(scoreProcessor));
         ArgumentNullException.ThrowIfNull(playableBeatmap);
 
+        int rice = 0;
+        int lns = 0;
         foreach (var ho in playableBeatmap.HitObjects)
         {
             if (ho is HoldNote hn)
             {
+                lns++;
                 holdNoteLookup[hn] = hn;
-                if (hn.Head != null) holdNoteLookup[hn.Head] = hn;
-                if (hn.Tail != null) holdNoteLookup[hn.Tail] = hn;
-                if (hn.Body != null) holdNoteLookup[hn.Body] = hn;
+                if (hn.Head != null)
+                {
+                    holdNoteLookup[hn.Head] = hn;
+                    headFallbackLookup[(hn.Head.Column, (int)Math.Round(hn.Head.StartTime))] = hn;
+                }
+                if (hn.Tail != null)
+                {
+                    holdNoteLookup[hn.Tail] = hn;
+                    tailFallbackLookup[(hn.Tail.Column, (int)Math.Round(hn.Tail.StartTime))] = hn;
+                }
+                if (hn.Body != null)
+                {
+                    holdNoteLookup[hn.Body] = hn;
+                    bodyFallbackLookup[(hn.Body.Column, (int)Math.Round(hn.Body.StartTime))] = hn;
+                }
                 holdStates[hn] = new HoldNoteState();
+            }
+            else if (ho is Note)
+            {
+                rice++;
             }
         }
 
-        totalV1Notes = Math.Max(1, playableBeatmap.HitObjects.Count);
+        riceNoteCount = rice;
+        holdNoteCount = lns;
+        totalV1Notes = Math.Max(1, rice + lns);
 
-        // Exact osu!mania ScoreV1 hit windows (ClassicModActive = true -> fixed 16.5 ms MAX/黄彩 window)
-        var hw = new ManiaHitWindows { ClassicModActive = true };
+        double clockRate = 1.0;
+        if (activeMods != null)
+        {
+            foreach (var mod in activeMods)
+            {
+                if (mod is ModRateAdjust rateMod)
+                    clockRate = rateMod.ApplyToRate(0, clockRate);
+            }
+        }
+        clockRate = double.IsFinite(clockRate) ? Math.Max(0.25, clockRate) : 1.0;
+
+        // Exact osu!mania ScoreV1 hit windows scaled to beatmap-time via clockRate (DT/HT/custom rate)
+        var hw = new ManiaHitWindows
+        {
+            ClassicModActive = true,
+            SpeedMultiplier = clockRate
+        };
         double od = double.IsFinite(baseOd) ? Math.Clamp(baseOd, 0.0, 10.0) : 8.0;
         hw.SetDifficulty(od);
         wPerfect = Math.Max(1.0, hw.WindowFor(HitResult.Perfect));
@@ -198,24 +248,39 @@ public sealed class ManiaV1ScoreTracker : IDisposable
         this.scoreProcessor.NewJudgement += OnNewJudgement;
     }
 
+    private bool TryResolveHoldNote(HitObject hitObject, out HoldNote holdNote)
+    {
+        if (holdNoteLookup.TryGetValue(hitObject, out holdNote!))
+            return true;
+
+        if (hitObject is HeadNote head)
+            return headFallbackLookup.TryGetValue((head.Column, (int)Math.Round(head.StartTime)), out holdNote!);
+
+        if (hitObject is TailNote tail)
+            return tailFallbackLookup.TryGetValue((tail.Column, (int)Math.Round(tail.StartTime)), out holdNote!);
+
+        if (hitObject is HoldNoteBody body)
+            return bodyFallbackLookup.TryGetValue((body.Column, (int)Math.Round(body.StartTime)), out holdNote!);
+
+        holdNote = null!;
+        return false;
+    }
+
     private void OnNewJudgement(JudgementResult result)
     {
         if (disposed || result?.HitObject == null)
             return;
 
-        if (holdNoteLookup.TryGetValue(result.HitObject, out var holdNote))
+        if (TryResolveHoldNote(result.HitObject, out var holdNote))
         {
             HandleHoldNoteSubObject(holdNote, result);
         }
-        else if (result.HitObject is Note)
+        else if (result.HitObject is Note && result.HitObject is not HeadNote && result.HitObject is not TailNote)
         {
             HandleStandaloneNote(result);
         }
-        else
-        {
-            return;
-        }
 
+        // Always sync so ScoreProcessor HUD bindables never revert to osu!lazer's internal numbers
         SyncIntoScoreProcessor();
     }
 
@@ -236,8 +301,11 @@ public sealed class ManiaV1ScoreTracker : IDisposable
             holdStates[holdNote] = state;
         }
 
-        if (ReferenceEquals(result.HitObject, holdNote.Head))
+        if (ReferenceEquals(result.HitObject, holdNote.Head) || result.HitObject is HeadNote)
         {
+            if (state.HeadJudged || state.Finalized)
+                return;
+
             state.HeadJudged = true;
             state.HeadOffsetMs = result.TimeOffset;
 
@@ -256,13 +324,13 @@ public sealed class ManiaV1ScoreTracker : IDisposable
                 RecordV1Judgement(HitResult.Miss, updateCombo: true);
             }
         }
-        else if (ReferenceEquals(result.HitObject, holdNote.Body))
+        else if (ReferenceEquals(result.HitObject, holdNote.Body) || result.HitObject is HoldNoteBody)
         {
             // Early release in ScoreV1 does NOT break combo when the head was hit
             if (!result.IsHit)
                 state.ReleasedEarly = true;
         }
-        else if (ReferenceEquals(result.HitObject, holdNote.Tail))
+        else if (ReferenceEquals(result.HitObject, holdNote.Tail) || result.HitObject is TailNote)
         {
             if (state.Finalized)
                 return;
@@ -277,20 +345,39 @@ public sealed class ManiaV1ScoreTracker : IDisposable
             else if (state.ReleasedEarly || !result.IsHit)
             {
                 // Authentic osu!stable Mania ScoreV1: early release drops LN to 50 without breaking combo
+                if (state.ReleasedEarly) bodyBrokenCount++;
+                if (!result.IsHit) tailMissCount++;
                 combined = HitResult.Meh;
             }
             else
             {
+                // Prefer the live beatmap-time hit windows on HeadNote so DT/NC/HT/HR/EZ/DA match osu!lazer exactly
+                double pWin = wPerfect;
+                double gWin = wGreat;
+                double gdWin = wGood;
+                double okWin = wOk;
+                if (holdNote.Head?.HitWindows is HitWindows headHw)
+                {
+                    double hp = headHw.WindowFor(HitResult.Perfect);
+                    double hg = headHw.WindowFor(HitResult.Great);
+                    double hgd = headHw.WindowFor(HitResult.Good);
+                    double hok = headHw.WindowFor(HitResult.Ok);
+                    if (double.IsFinite(hp) && hp > 0.0) pWin = hp;
+                    if (double.IsFinite(hg) && hg > 0.0) gWin = Math.Max(pWin, hg);
+                    if (double.IsFinite(hgd) && hgd > 0.0) gdWin = Math.Max(gWin, hgd);
+                    if (double.IsFinite(hok) && hok > 0.0) okWin = Math.Max(gdWin, hok);
+                }
+
                 double absHead = Math.Abs(state.HeadOffsetMs);
                 double sumErr = absHead + Math.Abs(result.TimeOffset);
 
-                if (absHead <= 1.2 * wPerfect && sumErr <= 2.4 * wPerfect)
+                if (absHead <= 1.2 * pWin && sumErr <= 2.4 * pWin)
                     combined = HitResult.Perfect;
-                else if (absHead <= 1.1 * wGreat && sumErr <= 2.2 * wGreat)
+                else if (absHead <= 1.1 * gWin && sumErr <= 2.2 * gWin)
                     combined = HitResult.Great;
-                else if (absHead <= 1.1 * wGood && sumErr <= 2.2 * wGood)
+                else if (absHead <= 1.0 * gdWin && sumErr <= 2.0 * gdWin)
                     combined = HitResult.Good;
-                else if (absHead <= 1.1 * wOk && sumErr <= 2.2 * wOk)
+                else if (absHead <= 1.0 * okWin && sumErr <= 2.0 * okWin)
                     combined = HitResult.Ok;
                 else
                     combined = HitResult.Meh;
@@ -302,6 +389,9 @@ public sealed class ManiaV1ScoreTracker : IDisposable
 
     private void RecordV1Judgement(HitResult r, bool updateCombo)
     {
+        if (judgedV1Notes >= totalV1Notes)
+            return;
+
         judgedV1Notes++;
 
         double hitValue;
@@ -422,6 +512,11 @@ public sealed class ManiaV1ScoreTracker : IDisposable
             // Keep gameplay resilient if internal field layout changes in future osu!lazer versions
         }
     }
+
+    public string FormatSummary() =>
+        $"score={currentV1Score} acc={currentV1Accuracy * 100.0:0.00}% rank={currentV1Rank} combo={v1MaxCombo} judged={judgedV1Notes}/{totalV1Notes} " +
+        $"MAX={countMax} 300={count300} 200={count200} 100={count100} 50={count50} MISS={countMiss} " +
+        $"bodyBroken={bodyBrokenCount} tailMiss={tailMissCount} wPerf={wPerfect:0.00}ms wGreat={wGreat:0.00}ms";
 
     public void ApplyToScoreInfo(ScoreInfo score)
     {

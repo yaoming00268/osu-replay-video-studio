@@ -156,12 +156,21 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             {
                 var rulesetInfo = Beatmap.Value.BeatmapInfo.Ruleset;
                 var mods = Score?.ScoreInfo?.Mods ?? Array.Empty<osu.Game.Rulesets.Mods.Mod>();
-                var playable = Beatmap.Value.GetPlayableBeatmap(
+                // Use the exact live playable beatmap instance judged by ScoreProcessor so ReferenceEquals
+                // lookup for HoldNote Head/Body/Tail sub-objects matches 100% of judgements.
+                IBeatmap? livePlayable = ScoreProcessor.Beatmap.Value
+                    ?? DrawableRuleset?.GetType().GetProperty("Beatmap")?.GetValue(DrawableRuleset) as IBeatmap;
+                bool usedLive = livePlayable != null;
+                var playable = livePlayable ?? Beatmap.Value.GetPlayableBeatmap(
                     Dependencies.Get<RulesetStore>().GetRuleset(3) ?? rulesetInfo,
                     mods);
-                double baseOd = Beatmap.Value.BeatmapInfo.Difficulty.OverallDifficulty;
-                maniaV1Tracker = new ManiaV1ScoreTracker(ScoreProcessor, playable, mods, baseOd);
-                IpcReporter.Status("scoring", "Active scoring engine: osu!mania ScoreV1 (combined LN, yellow300=300, 1M bonus score)");
+                double effectiveOd = playable.Difficulty.OverallDifficulty;
+                if (!double.IsFinite(effectiveOd))
+                    effectiveOd = Beatmap.Value.BeatmapInfo.Difficulty.OverallDifficulty;
+                maniaV1Tracker = new ManiaV1ScoreTracker(ScoreProcessor, playable, mods, effectiveOd);
+                IpcReporter.Status(
+                    "scoring",
+                    $"Active scoring engine: osu!mania ScoreV1 (liveBeatmap={usedLive}, totalV1Notes={maniaV1Tracker.TotalV1Notes}, rice={maniaV1Tracker.RiceNoteCount}, ln={maniaV1Tracker.HoldNoteCount}, od={effectiveOd:0.##})");
             }
             catch (Exception ex)
             {
@@ -208,6 +217,7 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             if (maniaV1Tracker != null)
             {
                 maniaV1Tracker.ApplyToScoreInfo(result);
+                IpcReporter.Status("scoring", $"Final ManiaV1 score: {maniaV1Tracker.FormatSummary()}");
             }
             else if (effectiveScoringVersion == "v1")
             {

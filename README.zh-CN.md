@@ -8,11 +8,11 @@
 
 一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-## 核心特性（v2.1.3）
+## 核心特性（v2.1.4）
 
 ### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
 - **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
-- **可选 `v1` / `v2` / `v3 (lazer)` 计分规则与显示制式**：在 **快速渲染室**、**批量队列** 与 **同屏对比（每槽位独立）** 提供带外框的分段胶囊选择器，可独立切换 **计分规则（`跟随回放` / `v1` / `v2` / `v3`）** 与 **计分显示（`跟随规则` / `标准化 100万` / `经典 Classic`）**。无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、面条（LN）合并判定、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面；切换客户端源或队列调度不再覆盖用户选定的计分规则。
+- **可选 `v1` / `v2` / `v3 (lazer)` 计分规则与显示制式**：在 **快速渲染室**、**批量队列** 与 **同屏对比（每槽位独立）** 提供带外框的分段胶囊选择器，可独立切换 **计分规则（`跟随回放` / `v1` / `v2` / `v3`）** 与 **计分显示（`跟随规则` / `标准化 100万` / `经典 Classic`）**。无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、实判谱面精确绑定的面条（LN）合并判定（修复双重计入溢出至 `1,000,000` 问题）、`DT`/`HT`/自定义倍速 `SpeedMultiplier` 缩放判定窗口、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面；切换客户端源或队列调度不再覆盖用户选定的计分规则。
 - **直接复用 osu!lazer 原生实时 PP 引擎**：完整移植 `PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP），全 4 模式实时 PP 与判定统计与游戏内原生 HUD 严格一致。
 - **确定性零抖动时钟**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），彻底消除背景视频解码或帧延迟造成的游玩画面卡顿。
 - **后台静默渲染**：全程无弹窗、不抢焦点、扬声器静音输出。
