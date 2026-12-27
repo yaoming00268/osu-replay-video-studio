@@ -975,7 +975,7 @@ impl OsuReplayStudioApp {
             cfg.output_path = out_path.to_string_lossy().to_string();
             cfg.client_mode = item_clone.source.clone();
             cfg.preferred_beatmap_source = item_clone.source.clone();
-            if item_clone.source.eq_ignore_ascii_case("stable") {
+            if cfg.scoring_version == "auto" && item_clone.source.eq_ignore_ascii_case("stable") {
                 cfg.use_classic_scoring = true;
             }
             cfg.beatmap_path = None;
@@ -1054,6 +1054,7 @@ impl OsuReplayStudioApp {
         }
 
         let mut finished_indices = Vec::new();
+        let mut completed_queue_indices = Vec::new();
         let mut preview_to_load: Option<PathBuf> = None;
 
         for (w_idx, w) in self.active_workers.iter_mut().enumerate() {
@@ -1105,17 +1106,13 @@ impl OsuReplayStudioApp {
                         ..
                     } => {
                         if let Some(q_idx) = w.queue_index {
-                            if let Some(item) = self.queue_items.get_mut(q_idx) {
-                                item.status = QueueItemStatus::Completed;
-                                item.progress_fraction = 1.0;
-                                item.output_path = Some(output_path.clone());
-                            }
+                            completed_queue_indices.push(q_idx);
                         }
                         self.last_completed_output = Some(output_path.clone());
                         self.render_status_text = format!(
                             "完成 ({total_frames} 帧, {duration_seconds:.1}s)"
                         );
-                        self.logs.push(format!("[OK] 导出完成: {output_path}"));
+                        self.logs.push(format!("[OK] 导出完成并已从队列移除: {output_path}"));
                         finished_indices.push(w_idx);
                         break;
                     }
@@ -1147,6 +1144,27 @@ impl OsuReplayStudioApp {
             if idx < self.active_workers.len() {
                 self.active_workers.remove(idx);
             }
+        }
+
+        // Auto-remove completed items from the batch queue and shift remaining active worker indices cleanly
+        if !completed_queue_indices.is_empty() {
+            completed_queue_indices.sort_unstable();
+            completed_queue_indices.dedup();
+            for q_idx in completed_queue_indices.into_iter().rev() {
+                if q_idx < self.queue_items.len() {
+                    self.queue_items.remove(q_idx);
+                    for aw in &mut self.active_workers {
+                        if let Some(ref mut qi) = aw.queue_index {
+                            if *qi > q_idx {
+                                *qi -= 1;
+                            } else if *qi == q_idx {
+                                aw.queue_index = None;
+                            }
+                        }
+                    }
+                }
+            }
+            self.save_settings_inner(true);
         }
 
         if self.queue_running {
@@ -1231,6 +1249,7 @@ impl OsuReplayStudioApp {
             queue_replay_paths: self
                 .queue_items
                 .iter()
+                .filter(|i| !matches!(i.status, QueueItemStatus::Completed))
                 .map(|i| i.replay_path.clone())
                 .collect(),
             aspect_ratio_preset: self.aspect_ratio_preset.clone(),

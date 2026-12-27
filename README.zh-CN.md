@@ -8,11 +8,11 @@
 
 一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-## 核心特性（v2.1.1）
+## 核心特性（v2.1.2）
 
 ### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
 - **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
-- **可选 `v1` / `v2` / `v3 (lazer)` 三种计分规则重算**：无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、面条（LN）合并判定、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面。
+- **可选 `v1` / `v2` / `v3 (lazer)` 三种计分规则重算**：在 **快速渲染室** 与 **同屏对比（每槽位独立）** 提供醒目的一键切换按钮，无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、面条（LN）合并判定、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面；切换客户端源或队列调度不再覆盖用户选定的计分规则。
 - **直接复用 osu!lazer 原生实时 PP 引擎**：完整移植 `PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP），全 4 模式实时 PP 与判定统计与游戏内原生 HUD 严格一致。
 - **确定性零抖动时钟**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），彻底消除背景视频解码或帧延迟造成的游玩画面卡顿。
 - **后台静默渲染**：全程无弹窗、不抢焦点、扬声器静音输出。
@@ -24,7 +24,7 @@
 - **三级层级浏览**：仿 osu!lazer 的 **谱面列表（曲绘封面卡片 + 星级谱条）→ 该谱面难度列表（封面头图 + 难度详情卡）→ 该难度本地成绩列表**（同时保留「全部本地成绩」视图）。
 - **官方搜索与筛选语法**：完整支持 `star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、减号排除（`-7k`）、引号短语、收藏夹筛选、多字段排序，支持单键导出及跨库多选批量入队。
 - **参数化模组显示**：在成绩列表、回放摘要、实时插件与结算界面完整展示模组自定义参数（如 `DT(1.2x)`、`NC(1.35x)`、`HT(0.85x)`、`DA(AR9.5/OD9)`、`WU(1.0->1.5x)`、`RD(#1234)`），搜索同时支持缩写（`mod=dt`）与参数值（`mod=1.2x`）。
-- **双版本结算界面风格**：可自由切换 **osu!lazer 结算界面（V2/Classic）** 与 **osu!stable 皮肤化经典结算界面**（自动读取 `ranking-panel`、`ranking-title`、评级贴图、判定图标、参数化模组徽章、击打误差直方图、UR/平均延迟与 `applause` 音效）。
+- **双版本原生结算界面风格**：均直接复用 osu!lazer 官方结算组件——选择 **osu!lazer 结算** 时自动切换至内置 `ArgonSkin` 渲染纯正 Argon Results V2（关闭 V2 时渲染 `SoloResultsScreen`），避免被 `.osk` 旧皮劫持；选择 **osu!stable 结算** 时保留用户 `.osk` 旧皮（默认皮回退至 `DefaultLegacySkin`）并推送原生 `SoloResultsScreenV2`，直接使用官方内置的 `LegacyRankingPanel`。
 - **本地排行榜与真实玩家头像**：读取本地成绩生成左侧游玩排行榜，自动抓取并本地缓存玩家头像（`https://a.ppy.sh/{id}`）。
 
 ### 3. 任意视频比例自由调节
@@ -47,12 +47,12 @@
   - **难度密度曲线（Strain Graph）**（已播高亮/未播暗化柱状图 + 实时播放指针）
   - **实时按键速率（KPS Monitor）**（等宽数字、峰值、总击打数与动态活动条）
   - **自定义键位与 KPS 显示（Key Overlay）**（用户自定义键位标签及 4K/7K/Std/Taiko 快捷预设、可选滚动按键轨迹、单键累计计数及 Live/Peak/Avg KPS 与总按键数）
-- **交互式拖拽画布**：与当前视频比例同步的可视化拖拽编辑（支持磁吸对齐，按住 `Shift` 自由微调），内置 `默认均衡`、`竖屏 9:16`、`Mania 左右对称`、`底栏极简` 布局预设；支持独立调节 **整体不透明度、卡片背景透明（可降至 0% 纯文字悬浮）、边框透明、圆角半径与单组件独立透明度**，切换视频比例后组件自动适配防出界。
+- **交互式拖拽画布**：与当前视频比例同步的可视化拖拽编辑（支持磁吸对齐，按住 `Shift` 自由微调），画布上方提供 **7 组件独立快捷显隐开关条（含 `全显 / 全隐`）**，支持切换 **4 套 osu!lazer 内置字体（`Torus`、`Torus Alternate`、`Inter`、`Venera`）**，内置 `默认均衡`、`竖屏 9:16`、`Mania 左右对称`、`底栏极简` 布局预设；支持独立调节 **整体不透明度、卡片背景透明（可降至 0%）、边框透明（真正 0% 无边框无阴影）、圆角半径、全局/单组件独立缩放（`0.50x–2.00x`）与单组件独立透明度**，切换视频比例后组件自动适配防出界。
 
 ### 6. 现代化毛玻璃 Rust 矢量 GUI
 - **6 大导航页面**：`谱面与成绩库`、`快速渲染室`、`同屏对比`、`Tosu 插件`、`批量队列`、`外观与设置`。
 - **4 套毛玻璃主题**：`曜石琉璃`、`樱雾冰晶`、`极光冰蓝`、`晴空毛玻璃`（WCAG AA 对比度），可自定义强调色、玻璃透明度、圆角、缩放比例，窄窗口自动折叠侧边栏。
-- **自适应性能档位 & 配置记忆**：支持 **急速 Turbo**（GPU `NVENC`/`QSV`/`AMF` 或 CPU 多核 + 硬件自适应多任务并发）、**均衡**、**低占用**（`BelowNormal` 限线程低扰动）。所有设置自动保存至 `%APPDATA%\OsuReplayStudio\settings.json`。
+- **自适应性能档位、完成自动移出队列 & 配置记忆**：支持 **急速 Turbo**（GPU `NVENC`/`QSV`/`AMF` 或 CPU 多核 + 硬件自适应多任务并发）、**均衡**、**低占用**（`BelowNormal` 限线程低扰动）。批量队列任务完成后自动移出并同步其他并行任务索引，不再残留已完成项。所有设置自动保存至 `%APPDATA%\OsuReplayStudio\settings.json`。
 
 ## 运行环境
 
@@ -64,7 +64,7 @@
 
 ## 快速使用（便携分发包）
 
-1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.1-win-x64.zip`。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.2-win-x64.zip`。
 2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
 4. 可直接在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可以直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。

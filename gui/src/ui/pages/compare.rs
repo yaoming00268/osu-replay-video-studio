@@ -326,30 +326,13 @@ fn render_slot_editor_card(
                     ui.selectable_value(&mut slot.source, "stable".to_string(), "osu!stable");
                 });
             ui.label("计分:");
-            let sv_opts = [
-                ("auto", "跟随"),
-                ("v1", "v1"),
-                ("v2", "v2"),
-                ("v3", "v3"),
-            ];
-            let cur_sv = sv_opts
-                .iter()
-                .find(|(k, _)| *k == slot.scoring_version)
-                .map(|(_, l)| *l)
-                .unwrap_or("跟随");
-            egui::ComboBox::from_id_salt(format!("cmp_slot_sv_{idx}"))
-                .selected_text(cur_sv)
-                .width(68.0)
-                .show_ui(ui, |ui| {
-                    for (k, l) in sv_opts {
-                        if ui
-                            .selectable_value(&mut slot.scoring_version, k.to_string(), l)
-                            .clicked()
-                        {
-                            slot.use_classic_scoring = k == "v1";
-                        }
-                    }
-                });
+            for (k, l) in [("auto", "跟随"), ("v1", "v1"), ("v2", "v2"), ("v3", "v3")] {
+                let sel = slot.scoring_version == k;
+                if ui.selectable_label(sel, l).clicked() {
+                    slot.scoring_version = k.to_string();
+                    slot.use_classic_scoring = k == "v1";
+                }
+            }
         });
 
         ui.separator();

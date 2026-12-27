@@ -8,11 +8,11 @@
 
 ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接組み込み、**osu! リプレイ（`.osr`）を高画質動画へレンダリング**する Windows デスクトップツールです。モダンな **グラスモーフィズム Rust ベクター GUI（`eframe`/`egui`）** を備えています。
 
-## 主な機能（v2.1.1）
+## 主な機能（v2.1.2）
 
 ### 1. osu!lazer エンジン直結 & デュアルクライアント対応
 - **ゲーム内とピクセル単位で一致**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` を再利用し、球体/バー系スキン・ヒットライティング・動画/ストーリーボード背景・スキン対応リザルト画面 V2 を忠実に再現。
-- **3 種のスコア計算方式（`v1` / `v2` / `v3 lazer`）**：元リプレイのクライアントに関わらず、**ScoreV1 Classic（`v1`）** / **ScoreV2（`v2`）** / **osu!lazer（`v3`）** でコンボ切れ（cb）・LN 統合判定・黄彩/MAX の 100% 精度・スコア・ランク・リザルト画面を再計算。
+- **3 種のスコア計算方式（`v1` / `v2` / `v3 lazer`）**：**スタジオ** と **同時比較（スロット別）** にワンクリック切替ボタンを配置。元リプレイのクライアントに関わらず、**ScoreV1 Classic（`v1`）** / **ScoreV2（`v2`）** / **osu!lazer（`v3`）** でコンボ切れ（cb）・LN 統合判定・黄彩/MAX の 100% 精度・スコア・ランク・リザルト画面を再計算し、ソース切替による上書きも防止。
 - **osu!lazer ネイティブリアルタイム PP エンジン**：`PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP）を直接統合し、全 4 モードでゲーム内 HUD と一致する高精度な PP・精度表示を実現。
 - **決定論的ゼロジッタークロック**：内部クロックをフレーム同期 `ManualClock` に固定（`0.000 ms` ジッター）し、動画背景デコード等によるカクつきを解消。
 - **サイレント・バックグラウンド出力**：ポップアップなし・スピーカー無音でレンダリング。
@@ -24,7 +24,7 @@
 - **3 階層ナビゲーション**：**譜面セット一覧（カバーアート + 難易度スペクトラム）→ 難易度一覧（ヒーローバナー + ステータスカード）→ ローカルスコア一覧**（全スコア表示も切替可能）。
 - **公式検索・フィルター構文**：`star>`、`ar>=`、`cs`、`od`、`hp`、`bpm`、`keys`、`length`、`status=`、`rank=`、`mod=`、`acc>=`、`pp`、`combo`、`miss`、`player=`、除外 `-7k`、フレーズ検索、コレクション、並び替え、ワンクリック出力および複数選択一括キュー登録。
 - **パラメータ付き Mod 表示**：スコア一覧・リプレイ概要・オーバーレイ・リザルトでカスタムパラメータ（例：`DT(1.2x)`、`NC(1.35x)`、`HT(0.85x)`、`DA(AR9.5/OD9)`、`WU(1.0->1.5x)`、`RD(#1234)`）を表示し、略称（`mod=dt`）と数値（`mod=1.2x`）の双方で検索可能。
-- **2 種のリザルト画面スタイル**：**osu!lazer リザルト（V2/Classic）** と、スキン対応の本格 **osu!stable ランキング画面**（`ranking-panel` / `ranking-title` / ランク・判定画像 / パラメータ付き Mod / ヒットエラー分布 / UR / `applause` 音声）を切替可能。
+- **2 種のネイティブリザルト画面スタイル**：どちらも osu!lazer 公式コンポーネントを使用——**osu!lazer リザルト** では内蔵 `ArgonSkin` に切替えて純正 Argon Results V2（V2 オフ時は `SoloResultsScreen`）を表示し、**osu!stable リザルト** ではユーザーの `.osk` スキン（既定時は `DefaultLegacySkin`）を維持したまま公式 `LegacyRankingPanel` を表示します。
 - **ローカルリーダーボード & アバター**：ローカルスコアと実プレイヤーアバター（`https://a.ppy.sh/{id}`）を取得・キャッシュしてゲーム内左側に表示。
 
 ### 3. 任意のアスペクト比・解像度
@@ -47,12 +47,12 @@
   - Strain 密度グラフ & プレイヘッド
   - KPS モニター
   - カスタマイズ可能なキーオーバーレイ（4K/7K/Std/Taiko プリセット・スクロール軌跡・キー別カウント・Live/Peak/Avg KPS）
-- **インタラクティブ・ドラッグ編集**：動画比率に同期したキャンバス上で直接ドラッグ配置（スナップガイド付、`Shift` で自由移動）、レイアウトプリセット（標準 / 9:16 縦 / Mania 左右対称 / 下部ドック）、**全体/背景カード（0% 透過可）/枠線/個別コンポーネントの透明度・角丸・拡大率**を細かく調整可能。
+- **インタラクティブ・ドラッグ編集**：動画比率に同期したキャンバス上で直接ドラッグ配置（スナップガイド付、`Shift` で自由移動）、**7 コンポーネント個別表示切替バー（全表示/全非表示）**、**4 種の内蔵フォント（`Torus` / `Torus Alternate` / `Inter` / `Venera`）**、レイアウトプリセット、**全体/背景（0% 透過）/枠線（完全 0% 枠・影なし）/角丸/全体・個別スケール（`0.50x–2.00x`）/個別透明度**を細かく調整可能。
 
 ### 6. モダンなグラスモーフィズム Rust GUI
 - **6 ページ構成**：ライブラリ / スタジオ / 同時比較 / Tosu プラグイン / キュー / 設定。
 - **4 種類のガラステーマ**：`Obsidian Glass`、`Sakura Frosted`、`Arctic Aurora`、`Light Frosted`（WCAG AA 準拠）、アクセントカラー・透過率・角丸・UI スケール調整、狭幅ウィンドウでのサイドバー自動折りたたみ。
-- **速度モード & 設定永続化**：**Turbo**（GPU `NVENC`/`QSV`/`AMF` または CPU マルチコア + ハードウェア適応並列）、**Balanced**、**Low**（低負荷 `BelowNormal`）。設定は `%APPDATA%\OsuReplayStudio\settings.json` に自動保存。
+- **速度モード・完了自動削除キュー & 設定永続化**：**Turbo**（GPU `NVENC`/`QSV`/`AMF` または CPU マルチコア + ハードウェア適応並列）、**Balanced**、**Low**（低負荷 `BelowNormal`）。完了したキュー項目は自動で削除され（並列インデックスも同期維持）、保存済み設定には残りません。設定は `%APPDATA%\OsuReplayStudio\settings.json` に自動保存。
 
 ## 動作環境
 
@@ -64,7 +64,7 @@
 
 ## クイックスタート（配布版）
 
-1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.1.1-win-x64.zip` をダウンロードして解凍します。
+1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.1.2-win-x64.zip` をダウンロードして解凍します。
 2. `osu_replay_studio.exe` を起動します。
 3. 3 階層ライブラリから直接出力・キュー追加・比較スロット（`#1–#8`）登録するか、`.osr` / `.osk` / `.osu` / `.osz` ファイルをウィンドウへドラッグ＆ドロップしてください。
 

@@ -79,6 +79,7 @@ impl Default for UiSettings {
 pub struct TosuOverlayConfig {
     pub enabled: bool,
     pub theme: String,
+    pub font_family: String,
     pub opacity: f64,
     pub card_bg_opacity: f64,
     pub border_opacity: f64,
@@ -93,6 +94,7 @@ pub struct TosuOverlayConfig {
     pub dan_norm_x: f32,
     pub dan_norm_y: f32,
     pub dan_opacity: f64,
+    pub dan_scale: f64,
     pub custom_dan_label: Option<String>,
     pub show_ln_dan: bool,
     pub always_show_ln_dan: bool,
@@ -108,6 +110,7 @@ pub struct TosuOverlayConfig {
     pub ur_norm_x: f32,
     pub ur_norm_y: f32,
     pub ur_opacity: f64,
+    pub ur_scale: f64,
 
     pub show_pp_counter: bool,
     pub show_hit_counts: bool,
@@ -117,6 +120,7 @@ pub struct TosuOverlayConfig {
     pub pp_norm_x: f32,
     pub pp_norm_y: f32,
     pub pp_opacity: f64,
+    pub pp_scale: f64,
 
     pub show_strain_graph: bool,
     pub strain_position: String,
@@ -125,6 +129,7 @@ pub struct TosuOverlayConfig {
     pub strain_norm_x: f32,
     pub strain_norm_y: f32,
     pub strain_opacity: f64,
+    pub strain_scale: f64,
 
     pub show_kps_counter: bool,
     pub kps_position: String,
@@ -133,12 +138,14 @@ pub struct TosuOverlayConfig {
     pub kps_norm_x: f32,
     pub kps_norm_y: f32,
     pub kps_opacity: f64,
+    pub kps_scale: f64,
 
     // 6. Real-Time Live Dan Monitor
     pub show_live_dan: bool,
     pub live_dan_norm_x: f32,
     pub live_dan_norm_y: f32,
     pub live_dan_opacity: f64,
+    pub live_dan_scale: f64,
     pub live_dan_window_seconds: f64,
 
     // 7. User-Configurable Key Overlay Widget
@@ -149,6 +156,7 @@ pub struct TosuOverlayConfig {
     pub key_overlay_norm_x: f32,
     pub key_overlay_norm_y: f32,
     pub key_overlay_opacity: f64,
+    pub key_overlay_scale: f64,
 }
 
 impl Default for TosuOverlayConfig {
@@ -156,6 +164,7 @@ impl Default for TosuOverlayConfig {
         Self {
             enabled: false,
             theme: "argon_lazer".to_string(),
+            font_family: "torus".to_string(),
             opacity: 0.92,
             card_bg_opacity: 0.78,
             border_opacity: 0.55,
@@ -170,6 +179,7 @@ impl Default for TosuOverlayConfig {
             dan_norm_x: 0.11,
             dan_norm_y: 0.22,
             dan_opacity: 1.0,
+            dan_scale: 1.0,
             custom_dan_label: None,
             show_ln_dan: true,
             always_show_ln_dan: false,
@@ -185,6 +195,7 @@ impl Default for TosuOverlayConfig {
             ur_norm_x: 0.50,
             ur_norm_y: 0.94,
             ur_opacity: 1.0,
+            ur_scale: 1.0,
 
             show_pp_counter: true,
             show_hit_counts: true,
@@ -194,6 +205,7 @@ impl Default for TosuOverlayConfig {
             pp_norm_x: 0.89,
             pp_norm_y: 0.84,
             pp_opacity: 1.0,
+            pp_scale: 1.0,
 
             show_strain_graph: true,
             strain_position: "BottomLeft".to_string(),
@@ -202,6 +214,7 @@ impl Default for TosuOverlayConfig {
             strain_norm_x: 0.11,
             strain_norm_y: 0.87,
             strain_opacity: 1.0,
+            strain_scale: 1.0,
 
             show_kps_counter: false,
             kps_position: "TopRight".to_string(),
@@ -210,11 +223,13 @@ impl Default for TosuOverlayConfig {
             kps_norm_x: 0.91,
             kps_norm_y: 0.22,
             kps_opacity: 1.0,
+            kps_scale: 1.0,
 
             show_live_dan: true,
             live_dan_norm_x: 0.11,
             live_dan_norm_y: 0.50,
             live_dan_opacity: 1.0,
+            live_dan_scale: 1.0,
             live_dan_window_seconds: 5.0,
 
             show_key_overlay_widget: false,
@@ -224,6 +239,7 @@ impl Default for TosuOverlayConfig {
             key_overlay_norm_x: 0.89,
             key_overlay_norm_y: 0.52,
             key_overlay_opacity: 1.0,
+            key_overlay_scale: 1.0,
         }
     }
 }
@@ -815,6 +831,7 @@ pub fn format_duration_ms(ms: f64) -> String {
 pub enum QueueItemStatus {
     Pending,
     Rendering,
+    #[allow(dead_code)]
     Completed,
     Failed(String),
 }

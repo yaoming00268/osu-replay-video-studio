@@ -665,6 +665,7 @@ pub fn draw_tosu_layout_preview(
         norm_x: f32,
         norm_y: f32,
         opacity: f32,
+        scale: f32,
     }
 
     let dan_title: &'static str = if cfg.show_ln_dan {
@@ -694,13 +695,13 @@ pub fn draw_tosu_layout_preview(
     };
 
     let specs = [
-        WidgetSpec { idx: 0, enabled: cfg.show_dan_difficulty, w: dan_box_w, h: dan_box_h, accent: accent_a, title: dan_title, sub: dan_sub, norm_x: cfg.dan_norm_x, norm_y: cfg.dan_norm_y, opacity: cfg.dan_opacity as f32 },
-        WidgetSpec { idx: 1, enabled: cfg.show_ur_overlay, w: 136.0, h: 34.0, accent: accent_b, title: "UR 68.42 · -1.2ms", sub: "──|══●══|──", norm_x: cfg.ur_norm_x, norm_y: cfg.ur_norm_y, opacity: cfg.ur_opacity as f32 },
-        WidgetSpec { idx: 2, enabled: cfg.show_pp_counter, w: 132.0, h: 38.0, accent: theme::ACCENT_GREEN, title: "418 pp  FC 462", sub: "●300 ●100 ●M", norm_x: cfg.pp_norm_x, norm_y: cfg.pp_norm_y, opacity: cfg.pp_opacity as f32 },
-        WidgetSpec { idx: 3, enabled: cfg.show_strain_graph, w: 118.0, h: 34.0, accent: theme::ACCENT_VIOLET, title: "STRAIN · Peak 24", sub: "▃▅▇█▆▄▅▇█", norm_x: cfg.strain_norm_x, norm_y: cfg.strain_norm_y, opacity: cfg.strain_opacity as f32 },
-        WidgetSpec { idx: 4, enabled: cfg.show_kps_counter, w: 86.0, h: 30.0, accent: theme::ACCENT_AMBER, title: "18.4 KPS", sub: "Peak 26.0", norm_x: cfg.kps_norm_x, norm_y: cfg.kps_norm_y, opacity: cfg.kps_opacity as f32 },
-        WidgetSpec { idx: 5, enabled: cfg.show_live_dan, w: 122.0, h: 36.0, accent: theme::ACCENT_CYAN, title: "LIVE DAN · 10 M/H", sub: "LIVE 6.52★ ▃▅▇█", norm_x: cfg.live_dan_norm_x, norm_y: cfg.live_dan_norm_y, opacity: cfg.live_dan_opacity as f32 },
-        WidgetSpec { idx: 6, enabled: cfg.show_key_overlay_widget, w: 108.0, h: 42.0, accent: accent_a, title: "KEY OVERLAY", sub: &key_preview_sub, norm_x: cfg.key_overlay_norm_x, norm_y: cfg.key_overlay_norm_y, opacity: cfg.key_overlay_opacity as f32 },
+        WidgetSpec { idx: 0, enabled: cfg.show_dan_difficulty, w: dan_box_w, h: dan_box_h, accent: accent_a, title: dan_title, sub: dan_sub, norm_x: cfg.dan_norm_x, norm_y: cfg.dan_norm_y, opacity: cfg.dan_opacity as f32, scale: cfg.dan_scale as f32 },
+        WidgetSpec { idx: 1, enabled: cfg.show_ur_overlay, w: 136.0, h: 34.0, accent: accent_b, title: "UR 68.42 · -1.2ms", sub: "──|══●══|──", norm_x: cfg.ur_norm_x, norm_y: cfg.ur_norm_y, opacity: cfg.ur_opacity as f32, scale: cfg.ur_scale as f32 },
+        WidgetSpec { idx: 2, enabled: cfg.show_pp_counter, w: 132.0, h: 38.0, accent: theme::ACCENT_GREEN, title: "418 pp  FC 462", sub: "●300 ●100 ●M", norm_x: cfg.pp_norm_x, norm_y: cfg.pp_norm_y, opacity: cfg.pp_opacity as f32, scale: cfg.pp_scale as f32 },
+        WidgetSpec { idx: 3, enabled: cfg.show_strain_graph, w: 118.0, h: 34.0, accent: theme::ACCENT_VIOLET, title: "STRAIN · Peak 24", sub: "▃▅▇█▆▄▅▇█", norm_x: cfg.strain_norm_x, norm_y: cfg.strain_norm_y, opacity: cfg.strain_opacity as f32, scale: cfg.strain_scale as f32 },
+        WidgetSpec { idx: 4, enabled: cfg.show_kps_counter, w: 86.0, h: 30.0, accent: theme::ACCENT_AMBER, title: "18.4 KPS", sub: "Peak 26.0", norm_x: cfg.kps_norm_x, norm_y: cfg.kps_norm_y, opacity: cfg.kps_opacity as f32, scale: cfg.kps_scale as f32 },
+        WidgetSpec { idx: 5, enabled: cfg.show_live_dan, w: 122.0, h: 36.0, accent: theme::ACCENT_CYAN, title: "LIVE DAN · 10 M/H", sub: "LIVE 6.52★ ▃▅▇█", norm_x: cfg.live_dan_norm_x, norm_y: cfg.live_dan_norm_y, opacity: cfg.live_dan_opacity as f32, scale: cfg.live_dan_scale as f32 },
+        WidgetSpec { idx: 6, enabled: cfg.show_key_overlay_widget, w: 108.0, h: 42.0, accent: accent_a, title: "KEY OVERLAY", sub: &key_preview_sub, norm_x: cfg.key_overlay_norm_x, norm_y: cfg.key_overlay_norm_y, opacity: cfg.key_overlay_opacity as f32, scale: cfg.key_overlay_scale as f32 },
     ];
 
     let mut snap_x: Option<f32> = None;
@@ -711,9 +712,9 @@ pub fn draw_tosu_layout_preview(
             continue;
         }
         let max_box_w = cw * 0.90;
-        let box_scale = (base_scale).min(max_box_w / sp.w.max(1.0));
-        let bw = (sp.w * box_scale).clamp(56.0, max_box_w);
-        let bh = (sp.h * box_scale).clamp(22.0, ch * 0.40);
+        let box_scale = (base_scale * sp.scale.clamp(0.4, 2.5)).min(max_box_w / sp.w.max(1.0));
+        let bw = (sp.w * box_scale).clamp(48.0, max_box_w);
+        let bh = (sp.h * box_scale).clamp(20.0, ch * 0.50);
         let pad = 4.0_f32;
 
         let cx = (rect.left() + sp.norm_x.clamp(0.0, 1.0) * cw).clamp(rect.left() + bw * 0.5 + pad, rect.right() - bw * 0.5 - pad);
@@ -761,7 +762,7 @@ pub fn draw_tosu_layout_preview(
 
         let eff_op = (global_op * sp.opacity.clamp(0.1, 1.0)).clamp(0.08, 1.0);
         let fill_a = (bg_op * eff_op * 235.0).round().clamp(0.0, 255.0) as u8;
-        let bd_a = (bd_op * eff_op * 230.0).round().clamp(0.0, 255.0) as u8;
+        let bd_a = if bd_op <= 0.005 { 0_u8 } else { (bd_op * eff_op * 230.0).round().clamp(0.0, 255.0) as u8 };
         let text_a = (eff_op * 255.0).round().clamp(25.0, 255.0) as u8;
         let is_sel = *selected_widget == sp.idx;
 
@@ -776,14 +777,14 @@ pub fn draw_tosu_layout_preview(
         let sub_col = Color32::from_rgba_unmultiplied(sub_base.r(), sub_base.g(), sub_base.b(), text_a);
 
         p.rect_filled(box_rect, Rounding::same(radius), card_bg);
-        if theme_name != "tosu_minimal" {
+        if theme_name != "tosu_minimal" && bg_op > 0.01 {
             p.rect_filled(
                 Rect::from_min_size(box_rect.min, Vec2::new(3.0, box_rect.height())),
                 Rounding::same(radius.min(3.0)),
                 Color32::from_rgba_unmultiplied(sp.accent.r(), sp.accent.g(), sp.accent.b(), text_a),
             );
         }
-        if bd_a > 4 || is_sel {
+        if bd_op > 0.005 || is_sel {
             p.rect_stroke(box_rect, Rounding::same(radius), Stroke::new(if is_sel { 1.8_f32 } else { 1.0_f32 }, border_col));
         }
 

@@ -17,6 +17,13 @@ const TOSU_THEMES: [(&str, &str); 7] = [
     ("clean_light", "晴空浅色 (Clean Light)"),
 ];
 
+const TOSU_FONTS: [(&str, &str); 4] = [
+    ("torus", "Torus (osu!lazer 默认)"),
+    ("torus_alternate", "Torus Alternate (圆润数字)"),
+    ("inter", "Inter (极简无衬线)"),
+    ("venera", "Venera (科幻硬朗)"),
+];
+
 const WIDGET_NAMES: [&str; 7] = [
     "段位与难度",
     "UR 误差条",
@@ -121,6 +128,59 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                                 });
                         });
 
+                        ui.horizontal(|ui| {
+                            ui.label("组件字体:");
+                            let cur_font = TOSU_FONTS
+                                .iter()
+                                .find(|(k, _)| *k == tosu.font_family)
+                                .map(|(_, l)| *l)
+                                .unwrap_or("Torus (osu!lazer 默认)");
+                            egui::ComboBox::from_id_salt("tosu_font_combo")
+                                .selected_text(cur_font)
+                                .width(230.0)
+                                .show_ui(ui, |ui| {
+                                    for (k, l) in TOSU_FONTS {
+                                        ui.selectable_value(&mut tosu.font_family, k.to_string(), l);
+                                    }
+                                });
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("快捷开关:");
+                            let mut toggle_chip = |label: &str, flag: &mut bool| {
+                                let prefix = if *flag { "● " } else { "○ " };
+                                if ui.selectable_label(*flag, format!("{prefix}{label}")).clicked() {
+                                    *flag = !*flag;
+                                }
+                            };
+                            toggle_chip("段位", &mut tosu.show_dan_difficulty);
+                            toggle_chip("UR", &mut tosu.show_ur_overlay);
+                            toggle_chip("PP", &mut tosu.show_pp_counter);
+                            toggle_chip("曲线", &mut tosu.show_strain_graph);
+                            toggle_chip("KPS", &mut tosu.show_kps_counter);
+                            toggle_chip("实时段位", &mut tosu.show_live_dan);
+                            toggle_chip("键位", &mut tosu.show_key_overlay_widget);
+                            if ui.small_button("全显").clicked() {
+                                tosu.show_dan_difficulty = true;
+                                tosu.show_ur_overlay = true;
+                                tosu.show_pp_counter = true;
+                                tosu.show_strain_graph = true;
+                                tosu.show_kps_counter = true;
+                                tosu.show_live_dan = true;
+                                tosu.show_key_overlay_widget = true;
+                            }
+                            if ui.small_button("全隐").clicked() {
+                                tosu.show_dan_difficulty = false;
+                                tosu.show_ur_overlay = false;
+                                tosu.show_pp_counter = false;
+                                tosu.show_strain_graph = false;
+                                tosu.show_kps_counter = false;
+                                tosu.show_live_dan = false;
+                                tosu.show_key_overlay_widget = false;
+                            }
+                        });
+
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label("全局缩放:");
@@ -216,7 +276,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             .size(11.0)
                             .color(pal.text_muted),
                     );
-                    render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity);
+                    render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity, &mut tosu.dan_scale);
                     ui.horizontal(|ui| {
                         ui.label("自定义段位文字:");
                         let mut custom = tosu.custom_dan_label.clone().unwrap_or_default();
@@ -241,7 +301,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         ui.checkbox(&mut tosu.show_hit_error_bar, "显示彩色误差条");
                         if ui.small_button("选中定位").clicked() { *sel = 1; }
                     });
-                    render_norm_controls(ui, "ur", &mut tosu.ur_norm_x, &mut tosu.ur_norm_y, &mut tosu.ur_opacity);
+                    render_norm_controls(ui, "ur", &mut tosu.ur_norm_x, &mut tosu.ur_norm_y, &mut tosu.ur_opacity, &mut tosu.ur_scale);
                 });
 
                 ui.add_space(8.0);
@@ -251,7 +311,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         ui.checkbox(&mut tosu.show_kps_counter, "显示实时 KPS / 峰值 / 总击打数");
                         if ui.small_button("选中定位").clicked() { *sel = 4; }
                     });
-                    render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity);
+                    render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity, &mut tosu.kps_scale);
                 });
 
                 ui.add_space(8.0);
@@ -276,7 +336,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             .size(11.0)
                             .color(pal.text_muted),
                     );
-                    render_norm_controls(ui, "live_dan", &mut tosu.live_dan_norm_x, &mut tosu.live_dan_norm_y, &mut tosu.live_dan_opacity);
+                    render_norm_controls(ui, "live_dan", &mut tosu.live_dan_norm_x, &mut tosu.live_dan_norm_y, &mut tosu.live_dan_opacity, &mut tosu.live_dan_scale);
                 });
             };
 
@@ -287,7 +347,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         ui.checkbox(&mut tosu.show_hit_counts, "显示分色判定计数");
                         if ui.small_button("选中定位").clicked() { *sel = 2; }
                     });
-                    render_norm_controls(ui, "pp", &mut tosu.pp_norm_x, &mut tosu.pp_norm_y, &mut tosu.pp_opacity);
+                    render_norm_controls(ui, "pp", &mut tosu.pp_norm_x, &mut tosu.pp_norm_y, &mut tosu.pp_opacity, &mut tosu.pp_scale);
                 });
 
                 ui.add_space(8.0);
@@ -297,7 +357,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                         ui.checkbox(&mut tosu.show_strain_graph, "显示全曲密度分布与播放指针");
                         if ui.small_button("选中定位").clicked() { *sel = 3; }
                     });
-                    render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity);
+                    render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity, &mut tosu.strain_scale);
                 });
 
                 ui.add_space(8.0);
@@ -336,7 +396,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             ui.checkbox(&mut tosu.key_overlay_show_kps, "显示 Live/Peak/Avg KPS 与总数");
                         });
                     });
-                    render_norm_controls(ui, "key_ov", &mut tosu.key_overlay_norm_x, &mut tosu.key_overlay_norm_y, &mut tosu.key_overlay_opacity);
+                    render_norm_controls(ui, "key_ov", &mut tosu.key_overlay_norm_x, &mut tosu.key_overlay_norm_y, &mut tosu.key_overlay_opacity, &mut tosu.key_overlay_scale);
                 });
             };
 
@@ -369,6 +429,7 @@ fn render_norm_controls(
     nx: &mut f32,
     ny: &mut f32,
     op: &mut f64,
+    scale: &mut f64,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.label("X%:");
@@ -380,6 +441,10 @@ fn render_norm_controls(
         let mut y_pct = (*ny * 100.0).clamp(0.0, 100.0);
         if ui.add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
             *ny = y_pct / 100.0;
+        }
+        ui.label("独立大小:");
+        if ui.add(egui::Slider::new(scale, 0.5..=2.0).fixed_decimals(2).suffix("x")).changed() {
+            *scale = scale.clamp(0.4, 2.5);
         }
         ui.label("独立透明:");
         let mut op_pct = (*op * 100.0).round().clamp(15.0, 100.0);

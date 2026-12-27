@@ -8,11 +8,11 @@
 
 A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
 
-## Key Features (v2.1.1)
+## Key Features (v2.1.2)
 
 ### 1. Direct osu!lazer Engine & Dual Client Support
 - **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
-- **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`)**: Force any replay (regardless of which client it was set on) to re-judge and render under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including full osu!mania v1 combined LN (long note) judgements, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen.
+- **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`)**: Prominent one-click toggle pills in **Studio** and per-slot in **Compare** force any replay (regardless of which client it was set on) to re-judge and render under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including full osu!mania v1 combined LN (long note) judgements, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen. Switching beatmap/client source never overrides your chosen scoring version.
 - **Native osu!lazer Live PP Engine**: Ports `PerformancePointsCounter` (`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP) for exact real-time PP, accuracy, and judgement tracking across all 4 modes.
 - **Deterministic Zero-Jitter Clock**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter), eliminating stuttering regardless of video decoding or encoding speed.
 - **Silent Off-Screen Rendering**: Renders completely in the background with zero popup windows and muted live speakers.
@@ -24,7 +24,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 - **3-Level Hierarchy**: Clean osu!lazer-style navigation across **BeatmapSet List (with cover art & star spectrum strip) → Difficulty List (with hero banner & stat cards) → Local Scores List** (plus an All Scores view).
 - **Official osu! Search & Filter Syntax**: Supports `star>`, `ar>=`, `cs`, `od`, `hp`, `bpm`, `keys`, `length`, `status=`, `rank=`, `mod=`, `acc>=`, `pp`, `combo`, `miss`, `player=`, exclusions (`-7k`), quoted phrases, collections, sorting, single-click export, and multi-select batch queueing.
 - **Parameterized Mod Display**: Shows exact mod parameters across score lists, replay summary, overlays, and results screens (e.g., `DT(1.2x)`, `NC(1.35x)`, `HT(0.85x)`, `DA(AR9.5/OD9)`, `WU(1.0->1.5x)`, `RD(#1234)`). Search supports both base acronyms (`mod=dt`) and parameterized rates (`mod=1.2x`).
-- **Dual Results Screen Style**: Choose between native **osu!lazer Results (V2/Classic)** and the authentic skinned **osu!stable Ranking Screen** (`ranking-panel`, `ranking-title`, grade sprites, hit judgements, mod pills, hit-error histogram, UR/avg offset, and `applause` sample).
+- **Dual Results Screen Style**: Uses osu!lazer's authentic built-in results screens for both styles — **osu!lazer Results** switches to the built-in `ArgonSkin` (or classic `SoloResultsScreen` when V2 is off) so legacy `.osk` skins never hijack it, while **osu!stable Results** keeps your legacy `.osk` skin active (`DefaultLegacySkin` if using a modern default skin) and renders osu!lazer's native `LegacyRankingPanel`.
 
 ### 3. Arbitrary Video Aspect Ratios
 - **Any Even Resolution (`360×360` to `3840×3840`)**: Not limited to `16:9` — easily render `9:16` vertical (Shorts/TikTok/Bilibili), `4:3`, `1:1` square, `21:9` ultrawide, `16:10`, `3:2`, or custom `W×H`.
@@ -46,12 +46,12 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
   - **Strain / Density Graph** (bright played bars vs dimmed unplayed bars with playhead)
   - **KPS Monitor** (tabular live KPS, peak KPS, total hits, live activity bar)
   - **User-Configurable Key Overlay** (custom key labels & presets for 4K/7K/Std/Taiko, scrolling waterfall press trails, per-key hit counts, and Live/Peak/Avg KPS + total presses)
-- **Interactive Drag-and-Drop Canvas**: Drag widgets directly on a ratio-matched preview canvas (with magnetic snap guides; hold `Shift` for free placement), apply one-click layout presets (`Balanced`, `9:16 Vertical`, `Mania Symmetric`, `Bottom Dock`), and tune **overall opacity, card background opacity (down to 0% transparent), border opacity, corner radius, global scale, and per-widget opacity**. Normalized viewport coordinates keep layouts intact across any aspect ratio.
+- **Interactive Drag-and-Drop Canvas**: Drag widgets directly on a ratio-matched preview canvas (with magnetic snap guides; hold `Shift` for free placement), toggle any individual widget via the quick visibility chip bar (`Show All` / `Hide All`), pick from **4 built-in osu!lazer font families** (`Torus`, `Torus Alternate`, `Inter`, `Venera`), apply one-click layout presets (`Balanced`, `9:16 Vertical`, `Mania Symmetric`, `Bottom Dock`), and tune **overall opacity, card background opacity (0% transparent), border opacity (true 0% borderless & shadowless), corner radius, global scale, per-widget scale (`0.50x–2.00x`), and per-widget opacity**. Normalized viewport coordinates keep layouts intact across any aspect ratio.
 
 ### 6. Modern Glassmorphic Rust Vector GUI
 - **6-Page Navigation**: `Library`, `Studio`, `Compare`, `Plugins`, `Queue`, and `Settings`.
 - **4 Frosted Glass Themes**: `Obsidian Glass`, `Sakura Frosted`, `Arctic Aurora`, and `Light Frosted` (WCAG AA badges), plus custom accent color, glass opacity, corner radius, UI scale, and responsive sidebar auto-collapse on narrow windows.
-- **Adaptive Speed Modes & Persistence**: Choose **Turbo** (GPU `NVENC`/`QSV`/`AMF` or CPU multi-core + hardware-adaptive concurrent batching), **Balanced**, or **Low** (`BelowNormal`, minimal footprint). All settings persist automatically to `%APPDATA%\OsuReplayStudio\settings.json`.
+- **Adaptive Speed Modes, Auto-Clearing Queue & Persistence**: Choose **Turbo** (GPU `NVENC`/`QSV`/`AMF` or CPU multi-core + hardware-adaptive concurrent batching), **Balanced**, or **Low** (`BelowNormal`, minimal footprint). Completed batch queue items are automatically removed (keeping active worker indices synchronized) and excluded from saved state. All settings persist automatically to `%APPDATA%\OsuReplayStudio\settings.json`.
 
 ## Requirements
 
@@ -63,7 +63,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v2.1.1-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
+1. Download `OsuReplayStudio-v2.1.2-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
 4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.
