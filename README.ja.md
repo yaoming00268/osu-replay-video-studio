@@ -8,12 +8,12 @@
 
 ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接組み込み、**osu! リプレイ（`.osr`）を高画質動画へレンダリング**する Windows デスクトップツールです。モダンな **グラスモーフィズム Rust ベクター GUI（`eframe`/`egui`）** を備えています。
 
-## 主な機能（v2.1.4）
+## 主な機能（v2.1.5）
 
 ### 1. osu!lazer エンジン直結 & デュアルクライアント対応
 - **ゲーム内とピクセル単位で一致**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` を再利用し、球体/バー系スキン・ヒットライティング・動画/ストーリーボード背景・スキン対応リザルト画面 V2 を忠実に再現。
 - **3 種のスコア計算方式（`v1` / `v2` / `v3 lazer`）と表示形式**：**スタジオ**・**キュー**・**同時比較（スロット別）** に枠付きセグメントピルを配置し、**スコア規則（`Auto` / `v1` / `v2` / `v3`）** と **スコア表示形式（`規則追従` / `標準化 100万` / `Classic`）** を独立して切替可能。元リプレイのクライアントに関わらず、**ScoreV1 Classic（`v1`）** / **ScoreV2（`v2`）** / **osu!lazer（`v3`）** でコンボ切れ（cb）・実判定譜面に厳密バインドされた LN 統合判定（二重カウントによる `1,000,000` オーバーフローを修正）・`DT`/`HT`/カスタム速度 `SpeedMultiplier` に連動した判定幅・黄彩/MAX の 100% 精度・スコア・ランク・リザルト画面を再計算し、ソース切替による上書きも防止。
-- **osu!lazer ネイティブリアルタイム PP エンジン**：`PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP）を直接統合し、全 4 モードでゲーム内 HUD と一致する高精度な PP・精度表示を実現。
+- **osu!lazer ネイティブリアルタイム PP エンジン（強制スコア変更時も PP 不変）**：`PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP）を直接統合し、全 4 モードでゲーム内 HUD と一致する高精度な PP・精度表示を実現。強制スコア変更（`v1` / `v2` / `v3`）時も `NativeUnmodifiedPpTracker` が元リプレイの Mod・判定幅で独立追跡し、HUD PP・Tosu ライブ PP・`SoloResultsScreenV2` リザルト PP を改変せず維持します。
 - **決定論的ゼロジッタークロック**：内部クロックをフレーム同期 `ManualClock` に固定（`0.000 ms` ジッター）し、動画背景デコード等によるカクつきを解消。
 - **サイレント・バックグラウンド出力**：ポップアップなし・スピーカー無音でレンダリング。
 - **24-bit ロスレス音声 & キー音ミックス**：`ManagedBass` + `BassFx` によるオフライン決定論ミックス（DT/HT/NC 対応）。**元音声ストリームコピー / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM は Opus 256k に自動調整）。

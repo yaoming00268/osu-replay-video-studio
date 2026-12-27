@@ -48,6 +48,7 @@ namespace OsuReplayRenderer.Engine
 
         private Player? hookedPlayer;
         private ScoreProcessor? hookedScoreProcessor;
+        private NativeUnmodifiedPpTracker? nativePpTracker;
         private Action<JudgementResult>? judgementAction;
         private Action<JudgementResult>? judgementRevertedAction;
         private readonly PerformanceCalculator? performanceCalculator;
@@ -254,12 +255,16 @@ namespace OsuReplayRenderer.Engine
         {
             if (player == null)
             {
+                nativePpTracker = null;
                 UnhookCurrentPlayer();
                 return;
             }
 
             if (ReferenceEquals(hookedPlayer, player) && hookedScoreProcessor != null)
+            {
+                nativePpTracker ??= (player as RenderReplayPlayer)?.NativePpTracker;
                 return;
+            }
 
             var scoreProcessor = TryGetScoreProcessor(player);
             if (scoreProcessor == null)
@@ -268,6 +273,7 @@ namespace OsuReplayRenderer.Engine
             if (ReferenceEquals(hookedScoreProcessor, scoreProcessor))
             {
                 hookedPlayer = player;
+                nativePpTracker = (player as RenderReplayPlayer)?.NativePpTracker;
                 return;
             }
 
@@ -275,6 +281,7 @@ namespace OsuReplayRenderer.Engine
 
             hookedPlayer = player;
             hookedScoreProcessor = scoreProcessor;
+            nativePpTracker = (player as RenderReplayPlayer)?.NativePpTracker;
 
             judgementAction = res => OnJudgementChanged(res, isReverted: false);
             judgementRevertedAction = res => OnJudgementChanged(res, isReverted: true);
@@ -374,6 +381,8 @@ namespace OsuReplayRenderer.Engine
             if (Math.Abs(displayedKps) < 0.01)
                 displayedKps = 0;
 
+            if (nativePpTracker != null)
+                livePp = nativePpTracker.CurrentPp;
             displayedPp += (livePp - displayedPp) * lerpFactor;
 
             double targetUr = ComputeUnstableRate(out double meanErr, out double stdDev);
@@ -518,6 +527,12 @@ namespace OsuReplayRenderer.Engine
                 return;
 
             SyncScoreProcessorState();
+
+            if (nativePpTracker != null)
+            {
+                livePp = nativePpTracker.CurrentPp;
+                return;
+            }
 
             if (hookedScoreProcessor.JudgedHits <= 0 || judgement == null)
             {

@@ -16,13 +16,16 @@ using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Online.Leaderboards;
 using osu.Game.Overlays;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Mania;
 using osu.Game.Rulesets.Mania.Configuration;
 using osu.Game.Rulesets.Mania.UI;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Scoring;
 using osu.Game.Screens;
 using osu.Game.Screens.Backgrounds;
 using osu.Game.Screens.Play;
+using osu.Game.Screens.Play.HUD;
 using osu.Game.Screens.Ranking;
 using osu.Game.Screens.RankingV2;
 using osu.Game.Skinning;
@@ -70,13 +73,25 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
     private static readonly PropertyInfo? ShouldValidateRateProp =
         typeof(MasterGameplayClockContainer).GetProperty("ShouldValidatePlaybackRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
+    private static readonly PropertyInfo? InternalChildrenProp =
+        typeof(CompositeDrawable).GetProperty("InternalChildren", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
     private readonly bool showReplaySettings;
     private readonly ManualClock? deterministicClock;
     private readonly string effectiveScoringVersion;
     private readonly int rulesetId;
+    private readonly Mod[]? originalMods;
+    private readonly WorkingBeatmap? workingBeatmapForPp;
+    private readonly Ruleset? rulesetForPp;
+    private NativeUnmodifiedPpTracker? nativePpTracker;
     private ManiaV1ScoreTracker? maniaV1Tracker;
+    private readonly List<PerformancePointsCounter> hudPpCounters = new();
+    private readonly HashSet<PerformancePointsCounter> hookedHudPpCounters = new(ReferenceEqualityComparer.Instance);
+    private bool syncingHudPp;
+    private int hudScanCooldownFrames;
     private bool pushedResults;
 
+    public NativeUnmodifiedPpTracker? NativePpTracker => nativePpTracker;
     public bool HasEnteredGameplay { get; private set; }
     public bool HasCompletedGameplay { get; private set; }
     public bool DeterministicClockBound { get; private set; }
@@ -88,13 +103,19 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         bool showReplaySettings,
         ManualClock? deterministicClock = null,
         string effectiveScoringVersion = "auto",
-        int rulesetId = 0)
+        int rulesetId = 0,
+        Mod[]? originalMods = null,
+        WorkingBeatmap? workingBeatmap = null,
+        Ruleset? ruleset = null)
         : base(score, configuration)
     {
         this.showReplaySettings = showReplaySettings;
         this.deterministicClock = deterministicClock;
         this.effectiveScoringVersion = effectiveScoringVersion;
         this.rulesetId = rulesetId;
+        this.originalMods = originalMods;
+        workingBeatmapForPp = workingBeatmap;
+        rulesetForPp = ruleset;
     }
 
     public void BindDeterministicClock(ManualClock? clockOverride = null)
@@ -147,6 +168,40 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         base.LoadComplete();
         BindDeterministicClock();
 
+        var activeMods = Score?.ScoreInfo?.Mods ?? Array.Empty<Mod>();
+        IBeatmap? livePlayable = ScoreProcessor?.Beatmap.Value
+            ?? DrawableRuleset?.GetType().GetProperty("Beatmap")?.GetValue(DrawableRuleset) as IBeatmap;
+        double effectiveOd = livePlayable?.Difficulty.OverallDifficulty ?? double.NaN;
+        if (!double.IsFinite(effectiveOd) && Beatmap.Value != null)
+            effectiveOd = Beatmap.Value.BeatmapInfo.Difficulty.OverallDifficulty;
+
+        // Attach NativeUnmodifiedPpTracker BEFORE ManiaV1ScoreTracker so it receives raw judgements first
+        // and preserves the replay's unmodified PP when scoring_version != "auto".
+        if (effectiveScoringVersion != "auto" &&
+            ScoreProcessor != null &&
+            workingBeatmapForPp != null &&
+            rulesetForPp != null &&
+            originalMods != null)
+        {
+            try
+            {
+                nativePpTracker = new NativeUnmodifiedPpTracker(
+                    ScoreProcessor,
+                    workingBeatmapForPp,
+                    rulesetForPp,
+                    originalMods,
+                    activeMods,
+                    rulesetId,
+                    effectiveOd);
+                IpcReporter.Status("scoring",
+                    $"Attached NativeUnmodifiedPpTracker (preserving unmodified PP for scoring_version={effectiveScoringVersion})");
+            }
+            catch (Exception ex)
+            {
+                IpcReporter.Status("scoring", $"Warning: Failed to attach NativeUnmodifiedPpTracker: {ex.Message}");
+            }
+        }
+
         if (rulesetId == 3 &&
             string.Equals(effectiveScoringVersion, "v1", StringComparison.OrdinalIgnoreCase) &&
             ScoreProcessor != null &&
@@ -155,22 +210,19 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             try
             {
                 var rulesetInfo = Beatmap.Value.BeatmapInfo.Ruleset;
-                var mods = Score?.ScoreInfo?.Mods ?? Array.Empty<osu.Game.Rulesets.Mods.Mod>();
                 // Use the exact live playable beatmap instance judged by ScoreProcessor so ReferenceEquals
                 // lookup for HoldNote Head/Body/Tail sub-objects matches 100% of judgements.
-                IBeatmap? livePlayable = ScoreProcessor.Beatmap.Value
-                    ?? DrawableRuleset?.GetType().GetProperty("Beatmap")?.GetValue(DrawableRuleset) as IBeatmap;
                 bool usedLive = livePlayable != null;
                 var playable = livePlayable ?? Beatmap.Value.GetPlayableBeatmap(
                     Dependencies.Get<RulesetStore>().GetRuleset(3) ?? rulesetInfo,
-                    mods);
-                double effectiveOd = playable.Difficulty.OverallDifficulty;
-                if (!double.IsFinite(effectiveOd))
-                    effectiveOd = Beatmap.Value.BeatmapInfo.Difficulty.OverallDifficulty;
-                maniaV1Tracker = new ManiaV1ScoreTracker(ScoreProcessor, playable, mods, effectiveOd);
+                    activeMods);
+                double v1Od = playable.Difficulty.OverallDifficulty;
+                if (!double.IsFinite(v1Od))
+                    v1Od = Beatmap.Value.BeatmapInfo.Difficulty.OverallDifficulty;
+                maniaV1Tracker = new ManiaV1ScoreTracker(ScoreProcessor, playable, activeMods, v1Od);
                 IpcReporter.Status(
                     "scoring",
-                    $"Active scoring engine: osu!mania ScoreV1 (liveBeatmap={usedLive}, totalV1Notes={maniaV1Tracker.TotalV1Notes}, rice={maniaV1Tracker.RiceNoteCount}, ln={maniaV1Tracker.HoldNoteCount}, od={effectiveOd:0.##})");
+                    $"Active scoring engine: osu!mania ScoreV1 (liveBeatmap={usedLive}, totalV1Notes={maniaV1Tracker.TotalV1Notes}, rice={maniaV1Tracker.RiceNoteCount}, ln={maniaV1Tracker.HoldNoteCount}, od={v1Od:0.##})");
             }
             catch (Exception ex)
             {
@@ -181,6 +233,86 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         if (!showReplaySettings && ReplayOverlay != null)
         {
             ReplayOverlay.Alpha = 0;
+        }
+
+        SyncHudPerformanceCounters();
+    }
+
+    private void SyncHudPerformanceCounters()
+    {
+        if (nativePpTracker == null || HUDOverlay == null)
+            return;
+
+        if (hudPpCounters.Count == 0 || hudScanCooldownFrames <= 0)
+        {
+            hudScanCooldownFrames = hudPpCounters.Count == 0 ? 1 : 60;
+            CollectPerformanceCounters(HUDOverlay, hudPpCounters);
+            foreach (var counter in hudPpCounters)
+            {
+                if (hookedHudPpCounters.Add(counter))
+                {
+                    counter.Current.ValueChanged += _ =>
+                    {
+                        if (syncingHudPp || nativePpTracker == null)
+                            return;
+                        int target = (int)Math.Round(nativePpTracker.CurrentPp);
+                        syncingHudPp = true;
+                        try
+                        {
+                            counter.IsValid = true;
+                            if (counter.Current.Value != target)
+                                counter.Current.Value = target;
+                        }
+                        finally
+                        {
+                            syncingHudPp = false;
+                        }
+                    };
+                }
+            }
+        }
+        else
+        {
+            hudScanCooldownFrames--;
+        }
+
+        int pinned = (int)Math.Round(nativePpTracker.CurrentPp);
+        syncingHudPp = true;
+        try
+        {
+            foreach (var counter in hudPpCounters)
+            {
+                counter.IsValid = true;
+                if (counter.Current.Value != pinned)
+                    counter.Current.Value = pinned;
+            }
+        }
+        finally
+        {
+            syncingHudPp = false;
+        }
+    }
+
+    private static void CollectPerformanceCounters(Drawable root, List<PerformancePointsCounter> found)
+    {
+        if (root is PerformancePointsCounter ppc)
+        {
+            if (!found.Contains(ppc))
+                found.Add(ppc);
+            return;
+        }
+
+        if (root is CompositeDrawable composite)
+        {
+            try
+            {
+                if (InternalChildrenProp?.GetValue(composite) is IReadOnlyList<Drawable> children)
+                {
+                    for (int i = 0; i < children.Count; i++)
+                        CollectPerformanceCounters(children[i], found);
+                }
+            }
+            catch { }
         }
     }
 
@@ -198,6 +330,8 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         {
             ReplayOverlay.Alpha = 0;
         }
+
+        SyncHudPerformanceCounters();
     }
 
     public ScoreInfo BuildSimulatedScoreInfo(ScoreInfo fallback)
@@ -231,6 +365,12 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             }
         }
 
+        if (nativePpTracker != null)
+        {
+            result.PP = nativePpTracker.CurrentPp;
+            IpcReporter.Status("scoring", $"Preserved unmodified PP: {nativePpTracker.FormatSummary()}");
+        }
+
         return result;
     }
 
@@ -259,6 +399,10 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         {
             maniaV1Tracker?.Dispose();
             maniaV1Tracker = null;
+            nativePpTracker?.Dispose();
+            nativePpTracker = null;
+            hudPpCounters.Clear();
+            hookedHudPpCounters.Clear();
         }
         base.Dispose(isDisposing);
     }
@@ -286,6 +430,9 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     private static readonly FieldInfo? LeaderboardScoresField =
         typeof(LeaderboardManager).GetField("scores", BindingFlags.Instance | BindingFlags.NonPublic);
 
+    private static readonly FieldInfo? ResultsV2BreakdownField =
+        typeof(SoloResultsScreenV2).GetField("performanceBreakdown", BindingFlags.Instance | BindingFlags.NonPublic);
+
     private DependencyContainer dependencies = null!;
     private OsuScreenStack screenStack = null!;
     private BackgroundScreenStack backgroundStack = null!;
@@ -300,6 +447,9 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     private RenderWorkingBeatmap? workingBeatmap;
     private RenderReplayPlayer? replayPlayer;
     private Score? decodedScore;
+    private Mod[]? originalReplayMods;
+    private Ruleset? activeRulesetInstance;
+    private PerformanceBreakdown? preservedResultsBreakdown;
     private string effectiveScoringVersion = "auto";
     private int activeRulesetId;
     private string? tempSkinZip;
@@ -573,15 +723,25 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         activeRulesetId = rulesetId;
 
         var rulesetForScoring = rulesetInfo.CreateInstance();
+        activeRulesetInstance = rulesetForScoring;
+        Mod[] rawMods = (decodedScore.ScoreInfo.Mods ?? Array.Empty<Mod>())
+            .Where(m => m != null)
+            .Select(m => m.DeepClone())
+            .ToArray();
+        originalReplayMods = rawMods;
+        decodedScore.ScoreInfo.Mods = rawMods;
+
         if (effectiveScoringVersion != "auto")
         {
             decodedScore.ScoreInfo.Mods = ScoringVersionHelper.ApplyScoringMods(
                 rulesetForScoring,
-                decodedScore.ScoreInfo.Mods,
+                rawMods,
                 effectiveScoringVersion);
             IpcReporter.Status("scoring",
                 $"Applied scoring_version={effectiveScoringVersion} | mods=[{string.Join(", ", ModDisplayFormatter.FormatOsuMods(decodedScore.ScoreInfo.Mods))}]");
         }
+
+        Mod[] activeModsForRender = decodedScore.ScoreInfo.Mods ?? rawMods;
 
         try
         {
@@ -613,7 +773,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 var analysis = DanAndDifficultyAnalyzer.Analyze(
                     workingBeatmap,
                     rulesetInst,
-                    decodedScore.ScoreInfo.Mods,
+                    rawMods,
                     resolvedBeatmap.Summary,
                     overlayCfg.CustomDanLabel,
                     overlayCfg);
@@ -622,7 +782,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                     overlayCfg,
                     analysis,
                     rulesetInst,
-                    decodedScore.ScoreInfo.Mods,
+                    activeModsForRender,
                     config.ComparisonLabel,
                     keyTimeline);
                 overlayLayer.Clear();
@@ -637,7 +797,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         }
 
         double rate = 1.0;
-        foreach (var mod in decodedScore.ScoreInfo.Mods)
+        foreach (var mod in activeModsForRender)
         {
             if (mod is osu.Game.Rulesets.Mods.IApplicableToRate rateMod)
                 rate = rateMod.ApplyToRate(0, rate);
@@ -804,7 +964,10 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             config.ShowReplaySettings,
             deterministicClock,
             effectiveScoringVersion,
-            activeRulesetId);
+            activeRulesetId,
+            originalReplayMods,
+            workingBeatmap,
+            activeRulesetInstance);
         screenStack.Push(replayPlayer);
         IpcReporter.Status("loading", "Loading osu!lazer ReplayPlayer & beatmap assets...");
     }
@@ -849,6 +1012,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 replayPlayer != null &&
                 decodedScore != null)
             {
+                preservedResultsBreakdown ??= replayPlayer.NativePpTracker?.BuildPerformanceBreakdown();
                 PrepareResultsScreenSkin();
                 replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
                 Phase = RenderLifecyclePhase.TransitioningToResults;
@@ -863,6 +1027,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 if (config.ShowResultsScreen && replayPlayer != null && decodedScore != null)
                 {
+                    preservedResultsBreakdown ??= replayPlayer.NativePpTracker?.BuildPerformanceBreakdown();
                     PrepareResultsScreenSkin();
                     replayPlayer.ForceJumpToResults(decodedScore.ScoreInfo);
                     Phase = RenderLifecyclePhase.TransitioningToResults;
@@ -878,6 +1043,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 Phase = RenderLifecyclePhase.ShowingResults;
                 resultsShownAtVideoMs = videoTimeMs;
+                preservedResultsBreakdown ??= replayPlayer?.NativePpTracker?.BuildPerformanceBreakdown();
+                PinResultsBreakdown(currentScreen);
                 if (tosuOverlay != null) tosuOverlay.Alpha = 0;
                 IpcReporter.Status("results", UseStableResultsStyle
                     ? "Rendering osu!stable skinned results screen..."
@@ -893,6 +1060,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 }
                 else
                 {
+                    preservedResultsBreakdown ??= replayPlayer?.NativePpTracker?.BuildPerformanceBreakdown();
                     PrepareResultsScreenSkin();
                     Phase = RenderLifecyclePhase.TransitioningToResults;
                 }
@@ -904,6 +1072,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             {
                 Phase = RenderLifecyclePhase.ShowingResults;
                 resultsShownAtVideoMs = videoTimeMs;
+                preservedResultsBreakdown ??= replayPlayer?.NativePpTracker?.BuildPerformanceBreakdown();
+                PinResultsBreakdown(currentScreen);
                 if (tosuOverlay != null) tosuOverlay.Alpha = 0;
                 IpcReporter.Status("results", UseStableResultsStyle
                     ? "Rendering osu!stable skinned results screen..."
@@ -912,12 +1082,29 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         }
         else if (Phase == RenderLifecyclePhase.ShowingResults)
         {
+            PinResultsBreakdown(currentScreen);
             double shownSec = (videoTimeMs - (resultsShownAtVideoMs ?? videoTimeMs)) / 1000.0;
             if (shownSec >= Math.Max(0.5, config.ResultsDurationSeconds))
             {
                 Phase = RenderLifecyclePhase.Finished;
             }
         }
+    }
+
+    private void PinResultsBreakdown(IScreen? currentScreen)
+    {
+        if (preservedResultsBreakdown == null || currentScreen is not SoloResultsScreenV2 v2Results)
+            return;
+
+        try
+        {
+            if (ResultsV2BreakdownField?.GetValue(v2Results) is Bindable<PerformanceBreakdown> breakdownBindable &&
+                !ReferenceEquals(breakdownBindable.Value, preservedResultsBreakdown))
+            {
+                breakdownBindable.Value = preservedResultsBreakdown;
+            }
+        }
+        catch { }
     }
 
     private bool UseStableResultsStyle =>

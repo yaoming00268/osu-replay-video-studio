@@ -2,6 +2,7 @@ using System.Reflection;
 using osu.Framework.Bindables;
 using osu.Game.Beatmaps;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Judgements;
 using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.Scoring;
@@ -576,5 +577,352 @@ public sealed class ManiaV1ScoreTracker : IDisposable
             return;
         disposed = true;
         scoreProcessor.NewJudgement -= OnNewJudgement;
+    }
+}
+
+/// <summary>
+/// Tracks unmodified native osu!lazer performance points (PP) independently of forced
+/// scoring overrides (e.g. v1 / v2 / v3). Uses the replay's original mods and original
+/// hit-window rules so gameplay HUD PP, Tosu Live PP, and Results V2 PP remain unchanged.
+/// </summary>
+public sealed class NativeUnmodifiedPpTracker : IDisposable
+{
+    private readonly record struct RecordedJudgement(HitResult Result, int PrevCombo, int PrevMaxCombo);
+
+    private readonly ScoreProcessor scoreProcessor;
+    private readonly int rulesetId;
+    private readonly Mod[] clonedOriginalMods;
+    private readonly List<TimedDifficultyAttributes> timedAttributes;
+    private readonly PerformanceCalculator? performanceCalculator;
+    private readonly PerformanceAttributes? perfectPerformance;
+    private readonly Dictionary<HitResult, int> nativeCounts = new();
+    private readonly Dictionary<HitObject, RecordedJudgement> recordedByObject = new(ReferenceEqualityComparer.Instance);
+    private readonly ScoreInfo nativeScoreInfo;
+
+    // Mania original-window remapping when CL (Classic) is toggled on/off
+    private readonly bool origClassic;
+    private readonly bool activeClassic;
+    private readonly double originalPerfectWindow;
+
+    private int nativeCombo;
+    private int nativeMaxCombo;
+    private int nativeJudgedHits;
+    private bool disposed;
+
+    public double CurrentPp { get; private set; }
+    public PerformanceAttributes? LastPerformanceAttributes { get; private set; }
+    public PerformanceAttributes? PerfectPerformanceAttributes => perfectPerformance;
+    public int NativeJudgedHits => nativeJudgedHits;
+
+    public NativeUnmodifiedPpTracker(
+        ScoreProcessor scoreProcessor,
+        WorkingBeatmap workingBeatmap,
+        Ruleset ruleset,
+        IReadOnlyList<Mod> originalMods,
+        IReadOnlyList<Mod> activeMods,
+        int rulesetId,
+        double baseOd)
+    {
+        this.scoreProcessor = scoreProcessor ?? throw new ArgumentNullException(nameof(scoreProcessor));
+        ArgumentNullException.ThrowIfNull(workingBeatmap);
+        ArgumentNullException.ThrowIfNull(ruleset);
+
+        this.rulesetId = rulesetId;
+        clonedOriginalMods = (originalMods ?? Array.Empty<Mod>())
+            .Where(m => m != null)
+            .Select(m => m.DeepClone())
+            .ToArray();
+
+        origClassic = clonedOriginalMods.OfType<ModClassic>().Any();
+        activeClassic = (activeMods ?? Array.Empty<Mod>()).OfType<ModClassic>().Any();
+
+        double clockRate = 1.0;
+        foreach (var mod in clonedOriginalMods)
+        {
+            if (mod is ModRateAdjust rateMod)
+                clockRate = rateMod.ApplyToRate(0, clockRate);
+        }
+        clockRate = double.IsFinite(clockRate) ? Math.Max(0.25, clockRate) : 1.0;
+
+        if (rulesetId == 3)
+        {
+            var hw = new ManiaHitWindows
+            {
+                ClassicModActive = origClassic,
+                SpeedMultiplier = clockRate
+            };
+            double od = double.IsFinite(baseOd) ? Math.Clamp(baseOd, 0.0, 10.0) : 8.0;
+            hw.SetDifficulty(od);
+            originalPerfectWindow = Math.Max(1.0, hw.WindowFor(HitResult.Perfect));
+        }
+
+        nativeScoreInfo = new ScoreInfo
+        {
+            Ruleset = ruleset.RulesetInfo,
+            BeatmapInfo = workingBeatmap.BeatmapInfo,
+            Mods = clonedOriginalMods,
+            Accuracy = 1.0
+        };
+
+        performanceCalculator = ruleset.CreatePerformanceCalculator();
+
+        try
+        {
+            var diffCalc = ruleset.CreateDifficultyCalculator(workingBeatmap);
+            timedAttributes = diffCalc.CalculateTimed(clonedOriginalMods) ?? new List<TimedDifficultyAttributes>();
+            timedAttributes.Sort((a, b) => a.Time.CompareTo(b.Time));
+
+            var fullAttribs = diffCalc.Calculate(clonedOriginalMods);
+            var playable = workingBeatmap.GetPlayableBeatmap(ruleset.RulesetInfo, clonedOriginalMods);
+            var tempSp = ruleset.CreateScoreProcessor();
+            foreach (var m in clonedOriginalMods)
+            {
+                if (m is IApplicableToScoreProcessor ap)
+                    ap.ApplyToScoreProcessor(tempSp);
+            }
+            tempSp.ApplyBeatmap(playable);
+
+            var ssScore = new ScoreInfo
+            {
+                Ruleset = ruleset.RulesetInfo,
+                BeatmapInfo = workingBeatmap.BeatmapInfo,
+                Mods = clonedOriginalMods
+            };
+
+            try
+            {
+                var simMethod = typeof(JudgementProcessor)
+                    .GetMethod("SimulateAutoplay", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (simMethod != null)
+                {
+                    simMethod.Invoke(tempSp, new object[] { playable });
+                    tempSp.PopulateScore(ssScore);
+                }
+                else
+                {
+                    throw new MissingMethodException("SimulateAutoplay");
+                }
+            }
+            catch
+            {
+                ssScore.Accuracy = 1.0;
+                ssScore.MaxCombo = tempSp.MaximumCombo > 0 ? tempSp.MaximumCombo : (fullAttribs?.MaxCombo ?? 0);
+                ssScore.Statistics.Clear();
+                foreach (var kv in tempSp.MaximumStatistics)
+                    ssScore.Statistics[kv.Key] = kv.Value;
+                ssScore.MaximumStatistics.Clear();
+                foreach (var kv in tempSp.MaximumStatistics)
+                    ssScore.MaximumStatistics[kv.Key] = kv.Value;
+            }
+
+            foreach (var kv in ssScore.MaximumStatistics)
+                nativeScoreInfo.MaximumStatistics[kv.Key] = kv.Value;
+
+            if (performanceCalculator != null && fullAttribs != null)
+            {
+                ssScore.Mods = clonedOriginalMods;
+                perfectPerformance = performanceCalculator.Calculate(ssScore, fullAttribs);
+            }
+        }
+        catch
+        {
+            timedAttributes = new List<TimedDifficultyAttributes>();
+        }
+
+        this.scoreProcessor.NewJudgement += OnNewJudgement;
+        this.scoreProcessor.JudgementReverted += OnJudgementReverted;
+    }
+
+    private void OnNewJudgement(JudgementResult result)
+    {
+        if (disposed || result?.HitObject == null)
+            return;
+
+        HitResult mapped = result.Type;
+        if (mapped == HitResult.None)
+            return;
+
+        if (rulesetId == 3 &&
+            origClassic != activeClassic &&
+            (mapped == HitResult.Perfect || mapped == HitResult.Great) &&
+            result.HitObject is Note &&
+            double.IsFinite(result.TimeOffset))
+        {
+            double perfWin = result.HitObject is TailNote
+                ? originalPerfectWindow * TailNote.RELEASE_WINDOW_LENIENCE
+                : originalPerfectWindow;
+            mapped = Math.Abs(result.TimeOffset) <= perfWin ? HitResult.Perfect : HitResult.Great;
+        }
+
+        if (mapped != HitResult.IgnoreHit && mapped != HitResult.IgnoreMiss)
+        {
+            int prevCombo = nativeCombo;
+            int prevMaxCombo = nativeMaxCombo;
+
+            if (recordedByObject.TryGetValue(result.HitObject, out var existing))
+            {
+                DecrementCount(existing.Result);
+            }
+            else
+            {
+                nativeJudgedHits++;
+            }
+
+            recordedByObject[result.HitObject] = new RecordedJudgement(mapped, prevCombo, prevMaxCombo);
+            nativeCounts[mapped] = nativeCounts.GetValueOrDefault(mapped) + 1;
+
+            if (mapped.BreaksCombo())
+            {
+                nativeCombo = 0;
+            }
+            else if (mapped.IncreasesCombo() || (mapped.IsHit() && !mapped.IsBonus()))
+            {
+                nativeCombo++;
+                if (nativeCombo > nativeMaxCombo)
+                    nativeMaxCombo = nativeCombo;
+            }
+        }
+
+        Recalculate(result);
+    }
+
+    private void OnJudgementReverted(JudgementResult result)
+    {
+        if (disposed || result?.HitObject == null)
+            return;
+
+        if (recordedByObject.Remove(result.HitObject, out var prev))
+        {
+            DecrementCount(prev.Result);
+            nativeJudgedHits = Math.Max(0, nativeJudgedHits - 1);
+            nativeCombo = prev.PrevCombo;
+            nativeMaxCombo = prev.PrevMaxCombo;
+        }
+
+        Recalculate(result);
+    }
+
+    private void DecrementCount(HitResult r)
+    {
+        if (!nativeCounts.TryGetValue(r, out int c))
+            return;
+        if (c <= 1)
+            nativeCounts.Remove(r);
+        else
+            nativeCounts[r] = c - 1;
+    }
+
+    private void Recalculate(JudgementResult? judgement)
+    {
+        if (nativeJudgedHits <= 0 || judgement == null || performanceCalculator == null)
+        {
+            CurrentPp = 0.0;
+            return;
+        }
+
+        var attrib = GetAttributeAtTime(judgement);
+        if (attrib == null)
+            return;
+
+        try
+        {
+            nativeScoreInfo.Combo = nativeCombo;
+            nativeScoreInfo.MaxCombo = nativeMaxCombo;
+            nativeScoreInfo.Mods = clonedOriginalMods;
+            nativeScoreInfo.Statistics.Clear();
+            foreach (var kv in nativeCounts)
+                nativeScoreInfo.Statistics[kv.Key] = kv.Value;
+
+            if (rulesetId == 3)
+            {
+                int cMax = nativeCounts.GetValueOrDefault(HitResult.Perfect);
+                int c300 = nativeCounts.GetValueOrDefault(HitResult.Great);
+                int c200 = nativeCounts.GetValueOrDefault(HitResult.Good);
+                int c100 = nativeCounts.GetValueOrDefault(HitResult.Ok);
+                int c50 = nativeCounts.GetValueOrDefault(HitResult.Meh);
+                int cMiss = nativeCounts.GetValueOrDefault(HitResult.Miss);
+                int total = cMax + c300 + c200 + c100 + c50 + cMiss;
+                if (total > 0)
+                {
+                    if (!origClassic)
+                    {
+                        double num = 305.0 * cMax + 300.0 * c300 + 200.0 * c200 + 100.0 * c100 + 50.0 * c50;
+                        nativeScoreInfo.Accuracy = Math.Clamp(num / (305.0 * total), 0.0, 1.0);
+                    }
+                    else
+                    {
+                        double num = 300.0 * (cMax + c300) + 200.0 * c200 + 100.0 * c100 + 50.0 * c50;
+                        nativeScoreInfo.Accuracy = Math.Clamp(num / (300.0 * total), 0.0, 1.0);
+                    }
+                }
+            }
+            else
+            {
+                nativeScoreInfo.Accuracy = Math.Clamp(scoreProcessor.Accuracy.Value, 0.0, 1.0);
+            }
+
+            var perf = performanceCalculator.Calculate(nativeScoreInfo, attrib);
+            if (perf != null && double.IsFinite(perf.Total))
+            {
+                LastPerformanceAttributes = perf;
+                CurrentPp = Math.Max(0.0, perf.Total);
+            }
+        }
+        catch
+        {
+            // Keep PP tracking resilient on unusual custom rulesets/converts
+        }
+    }
+
+    private DifficultyAttributes? GetAttributeAtTime(JudgementResult judgement)
+    {
+        if (timedAttributes.Count == 0)
+            return null;
+
+        double targetTime = judgement.HitObject.GetEndTime();
+        int lo = 0;
+        int hi = timedAttributes.Count - 1;
+        int best = -1;
+
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (timedAttributes[mid].Time <= targetTime)
+            {
+                best = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return best >= 0 ? timedAttributes[best].Attributes : timedAttributes[0].Attributes;
+    }
+
+    public PerformanceBreakdown? BuildPerformanceBreakdown()
+    {
+        if (LastPerformanceAttributes == null)
+            return null;
+        return new PerformanceBreakdown(LastPerformanceAttributes, perfectPerformance ?? LastPerformanceAttributes);
+    }
+
+    public string FormatSummary() =>
+        $"pp={CurrentPp:0.00} MAX={nativeCounts.GetValueOrDefault(HitResult.Perfect)} " +
+        $"300={nativeCounts.GetValueOrDefault(HitResult.Great)} " +
+        $"200={nativeCounts.GetValueOrDefault(HitResult.Good)} " +
+        $"100={nativeCounts.GetValueOrDefault(HitResult.Ok)} " +
+        $"50={nativeCounts.GetValueOrDefault(HitResult.Meh)} " +
+        $"MISS={nativeCounts.GetValueOrDefault(HitResult.Miss)} " +
+        $"maxCombo={nativeMaxCombo}";
+
+    public void Dispose()
+    {
+        if (disposed)
+            return;
+        disposed = true;
+        scoreProcessor.NewJudgement -= OnNewJudgement;
+        scoreProcessor.JudgementReverted -= OnJudgementReverted;
     }
 }
