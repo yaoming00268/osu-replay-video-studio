@@ -65,10 +65,20 @@ public static class ScoringVersionHelper
         return filtered.ToArray();
     }
 
-    public static ScoringMode ResolveDisplayScoringMode(string effectiveVersion, int rulesetId)
+    public static ScoringMode ResolveDisplayScoringMode(string effectiveVersion, int rulesetId, string? displayModeOverride = null)
     {
+        string modeKey = (displayModeOverride ?? "auto").Trim().ToLowerInvariant();
+
         // Mania v1 computes an exact 0..1,000,000 ScoreV1 directly inside ManiaV1ScoreTracker,
         // so keep Standardised display mode to prevent double-conversion in osu!lazer's HUD.
+        if (effectiveVersion == "v1" && rulesetId == 3)
+            return ScoringMode.Standardised;
+
+        if (modeKey is "classic" or "stable")
+            return ScoringMode.Classic;
+        if (modeKey is "standardised" or "standardized" or "lazer" or "1m")
+            return ScoringMode.Standardised;
+
         if (effectiveVersion == "v1" && rulesetId != 3)
             return ScoringMode.Classic;
 

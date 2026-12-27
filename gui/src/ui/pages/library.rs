@@ -92,7 +92,7 @@ pub fn render_library_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
             let resp = ui.add_sized(
                 [search_w, 26.0],
                 egui::TextEdit::singleline(&mut filter.query).hint_text(
-                    "官方语法: 歌名/谱师  star>5  ar>=9  keys=4  bpm>=180  status=ranked  rank=s  -tag",
+                    "搜索: 歌名/谱师  star>5  keys=4  bpm>=180  status=ranked  rank=s",
                 ),
             );
             if resp.changed() { filter_changed = true; }
@@ -351,7 +351,17 @@ fn render_beatmap_set_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gl
                     let card_w = (ui.available_width() - 4.0).max(180.0);
                     let card_h = row_h - 6.0;
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                    let p = ui.painter().with_clip_rect(rect);
+                    let border_stroke = if is_sel {
+                        Stroke::new(2.0_f32, pal.accent)
+                    } else if resp.hovered() {
+                        Stroke::new(1.4_f32, ranked_accent_color(&rep.ranked_status_name))
+                    } else {
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42))
+                    };
+                    let stroke_rect = rect.shrink(border_stroke.width * 0.5);
+                    let vis_clip = ui.clip_rect();
+                    let p = ui.painter().with_clip_rect(rect.intersect(vis_clip));
+                    let outer_p = ui.painter().with_clip_rect(rect.expand(1.5).intersect(vis_clip));
                     let rnd = Rounding::same(9.0);
 
                     // Background cover art (async cached, natural aspect ratio with CSS cover UV crop — zero stretching!)
@@ -362,11 +372,11 @@ fn render_beatmap_set_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gl
                         512,
                     );
                     if let Some(tex) = cover_tex {
-                        let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), rect.size());
-                        p.image(tex.id(), rect, uv, Color32::WHITE);
+                        let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), stroke_rect.size());
+                        widgets::paint_rounded_image(&p, tex.id(), stroke_rect, uv, rnd, Color32::WHITE);
                     } else {
                         let base_tint = ranked_accent_color(&rep.ranked_status_name);
-                        p.rect_filled(rect, rnd, Color32::from_rgb(24, 28, 44));
+                        p.rect_filled(stroke_rect, rnd, Color32::from_rgb(24, 28, 44));
                         p.circle_filled(
                             Pos2::new(rect.right() - 28.0, rect.center().y),
                             52.0,
@@ -375,14 +385,14 @@ fn render_beatmap_set_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gl
                     }
 
                     // osu!lazer left-to-right readability scrim
-                    p.rect_filled(rect, rnd, Color32::from_rgba_unmultiplied(10, 12, 22, if is_sel { 138 } else { 166 }));
-                    let left_scrim = Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.68, rect.height()));
+                    p.rect_filled(stroke_rect, rnd, Color32::from_rgba_unmultiplied(10, 12, 22, if is_sel { 138 } else { 166 }));
+                    let left_scrim = Rect::from_min_size(stroke_rect.min, Vec2::new(stroke_rect.width() * 0.68, stroke_rect.height()));
                     p.rect_filled(left_scrim, rnd, Color32::from_rgba_unmultiplied(8, 10, 18, 92));
 
                     // Left ranked-status accent strip
                     let accent = ranked_accent_color(&rep.ranked_status_name);
                     p.rect_filled(
-                        Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())),
+                        Rect::from_min_size(stroke_rect.min, Vec2::new(4.0, stroke_rect.height())),
                         Rounding::same(3.0),
                         accent,
                     );
@@ -451,15 +461,8 @@ fn render_beatmap_set_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gl
                         accent,
                     );
 
-                    // Selection / hover border
-                    let border_stroke = if is_sel {
-                        Stroke::new(2.0_f32, pal.accent)
-                    } else if resp.hovered() {
-                        Stroke::new(1.4_f32, accent)
-                    } else {
-                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42))
-                    };
-                    p.rect_stroke(rect, rnd, border_stroke);
+                    // Selection / hover border (unclipped on inset stroke_rect so all 4 edges stay full thickness)
+                    outer_p.rect_stroke(stroke_rect, rnd, border_stroke);
 
                     if resp.clicked() {
                         let best_md5 = group
@@ -514,7 +517,10 @@ fn render_difficulty_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gla
         let bw = (ui.available_width() - 2.0).max(160.0);
         let bh = 104.0_f32;
         let (brect, _) = ui.allocate_exact_size(Vec2::new(bw, bh), Sense::hover());
-        let bp = ui.painter().with_clip_rect(brect);
+        let bstroke_rect = brect.shrink(0.5);
+        let bvis_clip = ui.clip_rect();
+        let bp = ui.painter().with_clip_rect(brect.intersect(bvis_clip));
+        let bouter_p = ui.painter().with_clip_rect(brect.expand(1.5).intersect(bvis_clip));
         let rnd = Rounding::same(9.0);
 
         let hero_tex = app.cover_cache.request_cover(
@@ -524,13 +530,13 @@ fn render_difficulty_column(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Gla
             512,
         );
         if let Some(tex) = hero_tex {
-            let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), brect.size());
-            bp.image(tex.id(), brect, uv, Color32::WHITE);
+            let uv = crate::cover_cache::compute_cover_uv(tex.size_vec2(), bstroke_rect.size());
+            widgets::paint_rounded_image(&bp, tex.id(), bstroke_rect, uv, rnd, Color32::WHITE);
         } else {
-            bp.rect_filled(brect, rnd, Color32::from_rgb(28, 32, 50));
+            bp.rect_filled(bstroke_rect, rnd, Color32::from_rgb(28, 32, 50));
         }
-        bp.rect_filled(brect, rnd, Color32::from_rgba_unmultiplied(10, 12, 22, 155));
-        bp.rect_stroke(brect, rnd, Stroke::new(1.0_f32, pal.border_glass));
+        bp.rect_filled(bstroke_rect, rnd, Color32::from_rgba_unmultiplied(10, 12, 22, 155));
+        bouter_p.rect_stroke(bstroke_rect, rnd, Stroke::new(1.0_f32, pal.border_glass));
 
         bp.text(Pos2::new(brect.left() + 10.0, brect.top() + 10.0), egui::Align2::LEFT_TOP, truncate_chars(&rep.title, 30), egui::FontId::proportional(14.5), Color32::WHITE);
         bp.text(Pos2::new(brect.left() + 10.0, brect.top() + 31.0), egui::Align2::LEFT_TOP, truncate_chars(&rep.artist, 34), egui::FontId::proportional(11.5), Color32::from_rgb(220, 228, 245));

@@ -38,7 +38,7 @@ if ([string]::IsNullOrWhiteSpace($ReplayPath) -and $pJson.osu_lazer_data_dir) {
         if ($cand) { $ReplayPath = $cand.FullName }
     }
 }
-if (-not [string]::IsNullOrWhiteSpace($ReplayPath) -and (Test-Path $ReplayPath)) {
+if (-not [string]::IsNullOrWhiteSpace($ReplayPath) -and (Test-Path -LiteralPath $ReplayPath)) {
     $rJson = (& $exe inspect-replay --replay $ReplayPath 2>$null) | ConvertFrom-Json
     Assert-True ($rJson.type -eq "replay_info") "inspect-replay returns replay_info"
     Assert-True (-not [string]::IsNullOrWhiteSpace($rJson.data.beatmap_md5)) "inspect-replay decodes beatmap MD5"

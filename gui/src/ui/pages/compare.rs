@@ -22,13 +22,13 @@ const COMPARE_LAYOUTS: [(&str, &str); 10] = [
 
 pub fn render_compare_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
     app.compare_settings.migrate_legacy();
-    let avail_w = ui.available_width();
-    let is_wide = avail_w >= 960.0;
-
     ScrollArea::vertical()
         .id_salt("compare_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let is_wide = avail_w >= 960.0;
+
             // 1. Slot Management Bar (up to 8 slots)
             widgets::glass_card(
                 ui,
@@ -71,11 +71,18 @@ pub fn render_compare_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                                 .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        let label_col = if selected {
+                                            pal.text_primary
+                                        } else if has_replay {
+                                            theme::legible_color(col, pal.is_light)
+                                        } else {
+                                            pal.text_muted
+                                        };
                                         let txt = RichText::new(format!("{status_dot} {short_lbl}"))
                                             .strong()
                                             .size(12.0)
-                                            .color(if has_replay { col } else { pal.text_muted });
-                                        if ui.selectable_label(selected, txt).clicked() {
+                                            .color(label_col);
+                                        if ui.add(egui::Label::new(txt).sense(egui::Sense::click())).clicked() {
                                             app.compare_settings.selected_slot_idx = i;
                                         }
                                         if slot_count > 2 && ui.small_button("x").clicked() {
@@ -186,13 +193,16 @@ pub fn render_compare_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                 .collect();
 
             if is_wide {
-                let editor_w = (avail_w * 0.58).max(460.0);
-                let prev_w = (avail_w - editor_w - 10.0).max(320.0);
+                let col_gap = 10.0_f32;
+                let editor_w = ((avail_w - col_gap) * 0.56).clamp(440.0, (avail_w - col_gap - 340.0).max(440.0));
+                let prev_w = (avail_w - editor_w - col_gap).max(320.0);
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
                     ui.allocate_ui_with_layout(
                         egui::vec2(editor_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(editor_w);
                             render_slot_editor_card(
                                 ui,
                                 pal,
@@ -203,11 +213,11 @@ pub fn render_compare_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             );
                         },
                     );
-                    ui.add_space(10.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(prev_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(prev_w);
                             render_composite_card(app, ui, pal, &slot_labels);
                         },
                     );
@@ -304,7 +314,7 @@ fn render_slot_editor_card(
             }
         });
 
-        // Label + Source + Classic
+        // Label + Source
         ui.horizontal_wrapped(|ui| {
             ui.label("角标标题:");
             ui.add(
@@ -325,42 +335,57 @@ fn render_slot_editor_card(
                     ui.selectable_value(&mut slot.source, "lazer".to_string(), "osu!lazer");
                     ui.selectable_value(&mut slot.source, "stable".to_string(), "osu!stable");
                 });
+        });
+
+        ui.horizontal_wrapped(|ui| {
             ui.label("计分:");
-            for (k, l) in [("auto", "跟随"), ("v1", "v1"), ("v2", "v2"), ("v3", "v3")] {
-                let sel = slot.scoring_version == k;
-                if ui.selectable_label(sel, l).clicked() {
-                    slot.scoring_version = k.to_string();
-                    slot.use_classic_scoring = k == "v1";
-                }
+            if widgets::segmented_pill_group(
+                ui,
+                pal,
+                &mut slot.scoring_version,
+                &[("auto", "跟随"), ("v1", "v1"), ("v2", "v2"), ("v3", "v3")],
+            ) {
+                slot.use_classic_scoring = slot.scoring_version == "v1";
             }
+            ui.label("计分显示:")
+                .on_hover_text("控制该槽位 HUD 分数显示制式（Mania ScoreV1 自动保持 100 万分直出）");
+            widgets::segmented_pill_group(
+                ui,
+                pal,
+                &mut slot.score_display_mode,
+                &[("auto", "跟随"), ("standardised", "标准化"), ("classic", "经典")],
+            );
         });
 
         ui.separator();
 
         // Independent visuals
-        ui.horizontal_wrapped(|ui| {
-            ui.label("背景暗度:");
-            let mut dim_pct = (slot.background_dim * 100.0).round();
-            if ui.add(egui::Slider::new(&mut dim_pct, 0.0..=100.0).suffix("%")).changed() {
-                slot.background_dim = dim_pct / 100.0;
-            }
-            ui.label("模糊:");
-            let mut blur_pct = (slot.background_blur * 100.0).round();
-            if ui.add(egui::Slider::new(&mut blur_pct, 0.0..=100.0).suffix("%")).changed() {
-                slot.background_blur = blur_pct / 100.0;
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Mania 流速:");
-            ui.add(egui::Slider::new(&mut slot.mania_scroll_speed, 1.0..=40.0).fixed_decimals(1));
-            ui.label("方向:");
-            egui::ComboBox::from_id_salt(format!("cmp_slot_dir_{idx}"))
-                .selected_text(&slot.mania_scroll_direction)
-                .width(72.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut slot.mania_scroll_direction, "Down".to_string(), "Down");
-                    ui.selectable_value(&mut slot.mania_scroll_direction, "Up".to_string(), "Up");
-                });
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = 104.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("背景暗度:");
+                let mut dim_pct = (slot.background_dim * 100.0).round();
+                if ui.add(egui::Slider::new(&mut dim_pct, 0.0..=100.0).suffix("%")).changed() {
+                    slot.background_dim = dim_pct / 100.0;
+                }
+                ui.label("模糊:");
+                let mut blur_pct = (slot.background_blur * 100.0).round();
+                if ui.add(egui::Slider::new(&mut blur_pct, 0.0..=100.0).suffix("%")).changed() {
+                    slot.background_blur = blur_pct / 100.0;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Mania 流速:");
+                ui.add(egui::Slider::new(&mut slot.mania_scroll_speed, 1.0..=40.0).fixed_decimals(1));
+                ui.label("方向:");
+                egui::ComboBox::from_id_salt(format!("cmp_slot_dir_{idx}"))
+                    .selected_text(&slot.mania_scroll_direction)
+                    .width(72.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut slot.mania_scroll_direction, "Down".to_string(), "Down");
+                        ui.selectable_value(&mut slot.mania_scroll_direction, "Up".to_string(), "Up");
+                    });
+            });
         });
 
         ui.horizontal_wrapped(|ui| {
@@ -379,8 +404,12 @@ fn render_slot_editor_card(
         if slot.show_results_screen {
             ui.horizontal_wrapped(|ui| {
                 ui.label("结算风格:");
-                ui.selectable_value(&mut slot.results_screen_style, "lazer".to_string(), "osu!lazer");
-                ui.selectable_value(&mut slot.results_screen_style, "stable".to_string(), "osu!stable");
+                widgets::segmented_pill_group(
+                    ui,
+                    pal,
+                    &mut slot.results_screen_style,
+                    &[("lazer", "osu!lazer"), ("stable", "osu!stable")],
+                );
                 if slot.results_screen_style != "stable" {
                     ui.checkbox(&mut slot.use_skinned_results_v2, "皮肤化结算V2");
                 }
@@ -389,28 +418,31 @@ fn render_slot_editor_card(
 
         ui.separator();
 
-        // Independent audio
-        ui.horizontal_wrapped(|ui| {
-            ui.label("音量 总:");
-            let mut mv = (slot.master_volume * 100.0).round();
-            if ui.add(egui::Slider::new(&mut mv, 0.0..=150.0).suffix("%")).changed() {
-                slot.master_volume = mv / 100.0;
-            }
-            ui.label("音乐:");
-            let mut muv = (slot.music_volume * 100.0).round();
-            if ui.add(egui::Slider::new(&mut muv, 0.0..=150.0).suffix("%")).changed() {
-                slot.music_volume = muv / 100.0;
-            }
-            ui.label("打击:");
-            let mut kv = (slot.keysound_volume * 100.0).round();
-            if ui.add(egui::Slider::new(&mut kv, 0.0..=150.0).suffix("%")).changed() {
-                slot.keysound_volume = kv / 100.0;
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut slot.use_beatmap_hitsounds, "谱面自带打击音");
-            ui.label("偏移:");
-            ui.add(egui::DragValue::new(&mut slot.audio_offset_ms).range(-250.0..=250.0).suffix(" ms"));
+        // Independent audio (split cleanly so sliders never push right column off-screen)
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = 100.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("总音量:");
+                let mut mv = (slot.master_volume * 100.0).round();
+                if ui.add(egui::Slider::new(&mut mv, 0.0..=150.0).suffix("%")).changed() {
+                    slot.master_volume = mv / 100.0;
+                }
+                ui.label("音乐:");
+                let mut muv = (slot.music_volume * 100.0).round();
+                if ui.add(egui::Slider::new(&mut muv, 0.0..=150.0).suffix("%")).changed() {
+                    slot.music_volume = muv / 100.0;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("打击音:");
+                let mut kv = (slot.keysound_volume * 100.0).round();
+                if ui.add(egui::Slider::new(&mut kv, 0.0..=150.0).suffix("%")).changed() {
+                    slot.keysound_volume = kv / 100.0;
+                }
+                ui.checkbox(&mut slot.use_beatmap_hitsounds, "谱面自带打击音");
+                ui.label("偏移:");
+                ui.add(egui::DragValue::new(&mut slot.audio_offset_ms).range(-250.0..=250.0).suffix(" ms"));
+            });
         });
 
         ui.separator();
@@ -550,7 +582,10 @@ fn render_composite_card(
 
         ui.horizontal(|ui| {
             ui.label("文件名:");
-            ui.add(egui::TextEdit::singleline(&mut app.compare_settings.output_filename).desired_width(180.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut app.compare_settings.output_filename)
+                    .desired_width((ui.available_width() - 96.0).clamp(110.0, 220.0)),
+            );
             ui.label(format!(".{}", app.output_ext));
         });
 

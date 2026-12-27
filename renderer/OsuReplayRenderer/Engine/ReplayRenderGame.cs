@@ -456,12 +456,11 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             config.ShowHud ? HUDVisibilityMode.Always : HUDVisibilityMode.Never);
 
         effectiveScoringVersion = config.ResolveEffectiveScoringVersion();
-        bool classicMode = effectiveScoringVersion == "v1";
         try
         {
             LocalConfig.SetValue(
                 OsuSetting.ScoreDisplayMode,
-                classicMode ? osu.Game.Rulesets.Scoring.ScoringMode.Classic : osu.Game.Rulesets.Scoring.ScoringMode.Standardised);
+                ScoringVersionHelper.ResolveDisplayScoringMode(effectiveScoringVersion, activeRulesetId, config.ScoreDisplayMode));
         }
         catch { }
 
@@ -578,7 +577,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         {
             LocalConfig.SetValue(
                 OsuSetting.ScoreDisplayMode,
-                ScoringVersionHelper.ResolveDisplayScoringMode(effectiveScoringVersion, rulesetId));
+                ScoringVersionHelper.ResolveDisplayScoringMode(effectiveScoringVersion, rulesetId, config.ScoreDisplayMode));
         }
         catch { }
 
@@ -634,14 +633,23 @@ public sealed partial class ReplayRenderGame : OsuGameBase
                 rate = rateMod.ApplyToRate(0, rate);
         }
 
-        double playMs = workingBeatmap.MusicLengthMs / Math.Max(0.25, rate);
+        double effectiveMusicMs = workingBeatmap.MusicLengthMs;
+        if (config.AutoSkipIntro && workingBeatmap.Beatmap?.HitObjects is { Count: > 0 } hitObjs)
+        {
+            double firstObjTime = hitObjs[0].StartTime;
+            // osu!lazer skips to ~2000ms before the first hit object when intro skip triggers
+            if (firstObjTime > 4500.0)
+                effectiveMusicMs = Math.Max(3000.0, effectiveMusicMs - (firstObjTime - 2000.0));
+        }
+
+        double playMs = effectiveMusicMs / Math.Max(0.25, rate);
         if (config.MaxGameplaySeconds.HasValue)
             playMs = Math.Min(playMs, config.MaxGameplaySeconds.Value * 1000.0);
         if (config.JumpToResultsAfterSeconds.HasValue)
             playMs = Math.Min(playMs, config.JumpToResultsAfterSeconds.Value * 1000.0);
 
         double resultsMs = config.ShowResultsScreen ? config.ResultsDurationSeconds * 1000.0 : 0;
-        EstimatedTotalDurationMs = playMs + resultsMs + 3500; // lead-in + transition buffer
+        EstimatedTotalDurationMs = playMs + resultsMs + (config.ShowResultsScreen ? 2200 : 1200); // lead-in + transition buffer
     }
 
     private void InjectCachedAvatarStore()

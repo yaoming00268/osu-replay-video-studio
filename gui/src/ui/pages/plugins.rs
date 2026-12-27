@@ -44,13 +44,13 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
         .tosu_overlay
         .get_or_insert_with(TosuOverlayConfig::default);
 
-    let avail_w = ui.available_width();
-    let is_wide = avail_w >= 980.0;
-
     ScrollArea::vertical()
         .id_salt("plugins_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let is_wide = avail_w >= 960.0;
+
             // Top Master & Interactive Drag-and-Drop Canvas Card
             widgets::glass_card(
                 ui,
@@ -200,11 +200,19 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                                 tosu.card_bg_opacity = bg_pct / 100.0;
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("边框不透明度:");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("全局边框透明:");
                             let mut bd_pct = (tosu.border_opacity * 100.0).round();
                             if ui.add(egui::Slider::new(&mut bd_pct, 0.0..=100.0).suffix("%")).changed() {
                                 tosu.border_opacity = bd_pct / 100.0;
+                            }
+                            if tosu.has_any_border_override()
+                                && ui
+                                    .small_button("同步到全部组件")
+                                    .on_hover_text("清除所有组件的独立边框覆盖，统一跟随全局边框透明度")
+                                    .clicked()
+                            {
+                                tosu.clear_all_border_overrides();
                             }
                         });
                         ui.horizontal(|ui| {
@@ -222,23 +230,36 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                     };
 
                     if is_wide {
-                        let ctrl_w = (avail_w - 570.0).max(300.0);
+                        let inner_w = ui.available_width();
+                        let col_gap = 12.0_f32;
+                        let preview_w = ((inner_w - col_gap) * 0.45).clamp(320.0, 520.0);
+                        let ctrl_w = (inner_w - preview_w - col_gap).max(280.0);
                         ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = col_gap;
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ctrl_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| draw_master_controls(ui, tosu),
+                                |ui| {
+                                    ui.set_max_width(ctrl_w);
+                                    draw_master_controls(ui, tosu);
+                                },
                             );
-                            ui.add_space(14.0);
-                            ui.vertical(|ui| {
-                                let sel_lbl = WIDGET_NAMES.get(*selected_widget).copied().unwrap_or("段位与难度");
-                                ui.label(
-                                    RichText::new(format!("交互式拖拽布局预览 · 当前选中: {sel_lbl}"))
-                                        .size(12.0)
-                                        .color(pal.text_muted),
-                                );
-                                widgets::draw_tosu_layout_preview(ui, pal, tosu, vw, vh, selected_widget);
-                            });
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(preview_w, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.set_max_width(preview_w);
+                                    let sel_lbl = (*selected_widget)
+                                        .and_then(|idx| WIDGET_NAMES.get(idx).copied())
+                                        .unwrap_or("未选中（点击组件拖拽，点空白取消）");
+                                    ui.label(
+                                        RichText::new(format!("交互式拖拽布局预览 · 当前选中: {sel_lbl}"))
+                                            .size(12.0)
+                                            .color(pal.text_muted),
+                                    );
+                                    widgets::draw_tosu_layout_preview(ui, pal, tosu, vw, vh, selected_widget);
+                                },
+                            );
                         });
                     } else {
                         draw_master_controls(ui, tosu);
@@ -251,11 +272,11 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
             ui.add_space(8.0);
 
             // Individual Plugin Cards (2-column adaptive grid)
-            let render_col_a = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
+            let render_col_a = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut Option<usize>| {
                 widgets::glass_card(ui, pal, "1. 谱面段位与难度面板 (Dan, LN Dan & Pattern Analysis)", theme::ACCENT_PINK, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut tosu.show_dan_difficulty, "显示段位/星级/BPM/NPS/键型面板");
-                        if ui.small_button("选中定位").clicked() { *sel = 0; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(0); }
                     });
                     ui.add_enabled_ui(tosu.show_dan_difficulty, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -276,15 +297,16 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             .size(11.0)
                             .color(pal.text_muted),
                     );
-                    render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity, &mut tosu.dan_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "dan", &mut tosu.dan_norm_x, &mut tosu.dan_norm_y, &mut tosu.dan_opacity, &mut tosu.dan_scale, &mut tosu.dan_border_opacity, global_bd);
                     ui.horizontal(|ui| {
                         ui.label("自定义段位文字:");
                         let mut custom = tosu.custom_dan_label.clone().unwrap_or_default();
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut custom)
-                                    .hint_text("留空=社区算法自动识别 (如 Reform 10 mid/high || LN 8 high)")
-                                    .desired_width(240.0),
+                                    .hint_text("留空=自动识别 (如 Reform 10 mid/high)")
+                                    .desired_width((ui.available_width() - 108.0).clamp(140.0, 360.0)),
                             )
                             .changed()
                         {
@@ -299,9 +321,10 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut tosu.show_ur_overlay, "显示实时 UR / cvUR / 平均延迟");
                         ui.checkbox(&mut tosu.show_hit_error_bar, "显示彩色误差条");
-                        if ui.small_button("选中定位").clicked() { *sel = 1; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(1); }
                     });
-                    render_norm_controls(ui, "ur", &mut tosu.ur_norm_x, &mut tosu.ur_norm_y, &mut tosu.ur_opacity, &mut tosu.ur_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "ur", &mut tosu.ur_norm_x, &mut tosu.ur_norm_y, &mut tosu.ur_opacity, &mut tosu.ur_scale, &mut tosu.ur_border_opacity, global_bd);
                 });
 
                 ui.add_space(8.0);
@@ -309,9 +332,10 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                 widgets::glass_card(ui, pal, "5. 实时按键速率 (KPS Monitor)", theme::ACCENT_AMBER, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut tosu.show_kps_counter, "显示实时 KPS / 峰值 / 总击打数");
-                        if ui.small_button("选中定位").clicked() { *sel = 4; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(4); }
                     });
-                    render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity, &mut tosu.kps_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "kps", &mut tosu.kps_norm_x, &mut tosu.kps_norm_y, &mut tosu.kps_opacity, &mut tosu.kps_scale, &mut tosu.kps_border_opacity, global_bd);
                 });
 
                 ui.add_space(8.0);
@@ -319,7 +343,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                 widgets::glass_card(ui, pal, "6. 实时段位监控 (Live Dan)", theme::ACCENT_CYAN, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut tosu.show_live_dan, "显示全曲实时 RC/LN 段位与难度走势");
-                        if ui.small_button("选中定位").clicked() { *sel = 5; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(5); }
                     });
                     ui.add_enabled_ui(tosu.show_live_dan, |ui| {
                         ui.horizontal(|ui| {
@@ -336,18 +360,20 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             .size(11.0)
                             .color(pal.text_muted),
                     );
-                    render_norm_controls(ui, "live_dan", &mut tosu.live_dan_norm_x, &mut tosu.live_dan_norm_y, &mut tosu.live_dan_opacity, &mut tosu.live_dan_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "live_dan", &mut tosu.live_dan_norm_x, &mut tosu.live_dan_norm_y, &mut tosu.live_dan_opacity, &mut tosu.live_dan_scale, &mut tosu.live_dan_border_opacity, global_bd);
                 });
             };
 
-            let render_col_b = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut usize| {
+            let render_col_b = |ui: &mut Ui, tosu: &mut TosuOverlayConfig, sel: &mut Option<usize>| {
                 widgets::glass_card(ui, pal, "3. 实时 PP 与判定统计 (Live PP & Hit Counter)", theme::ACCENT_GREEN, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut tosu.show_pp_counter, "显示实时 PP / FC PP");
                         ui.checkbox(&mut tosu.show_hit_counts, "显示分色判定计数");
-                        if ui.small_button("选中定位").clicked() { *sel = 2; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(2); }
                     });
-                    render_norm_controls(ui, "pp", &mut tosu.pp_norm_x, &mut tosu.pp_norm_y, &mut tosu.pp_opacity, &mut tosu.pp_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "pp", &mut tosu.pp_norm_x, &mut tosu.pp_norm_y, &mut tosu.pp_opacity, &mut tosu.pp_scale, &mut tosu.pp_border_opacity, global_bd);
                 });
 
                 ui.add_space(8.0);
@@ -355,9 +381,10 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                 widgets::glass_card(ui, pal, "4. 实时难度密度曲线 (Strain / Density Graph)", theme::ACCENT_VIOLET, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut tosu.show_strain_graph, "显示全曲密度分布与播放指针");
-                        if ui.small_button("选中定位").clicked() { *sel = 3; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(3); }
                     });
-                    render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity, &mut tosu.strain_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "strain", &mut tosu.strain_norm_x, &mut tosu.strain_norm_y, &mut tosu.strain_opacity, &mut tosu.strain_scale, &mut tosu.strain_border_opacity, global_bd);
                 });
 
                 ui.add_space(8.0);
@@ -365,7 +392,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                 widgets::glass_card(ui, pal, "7. 自定义键位与 KPS 显示 (Key Overlay)", theme::ACCENT_PINK, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut tosu.show_key_overlay_widget, "启用自定义键位与滚动按键轨迹组件");
-                        if ui.small_button("选中定位").clicked() { *sel = 6; }
+                        if ui.small_button("选中定位").clicked() { *sel = Some(6); }
                     });
                     ui.add_enabled_ui(tosu.show_key_overlay_widget, |ui| {
                         ui.horizontal(|ui| {
@@ -373,7 +400,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             ui.add(
                                 egui::TextEdit::singleline(&mut tosu.key_overlay_keys)
                                     .hint_text("逗号或空格分隔，如 D,F,J,K")
-                                    .desired_width(180.0),
+                                    .desired_width((ui.available_width() - 80.0).clamp(160.0, 260.0)),
                             );
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -396,23 +423,31 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
                             ui.checkbox(&mut tosu.key_overlay_show_kps, "显示 Live/Peak/Avg KPS 与总数");
                         });
                     });
-                    render_norm_controls(ui, "key_ov", &mut tosu.key_overlay_norm_x, &mut tosu.key_overlay_norm_y, &mut tosu.key_overlay_opacity, &mut tosu.key_overlay_scale);
+                    let global_bd = tosu.border_opacity;
+                    render_norm_controls(ui, "key_ov", &mut tosu.key_overlay_norm_x, &mut tosu.key_overlay_norm_y, &mut tosu.key_overlay_opacity, &mut tosu.key_overlay_scale, &mut tosu.key_overlay_border_opacity, global_bd);
                 });
             };
 
             if is_wide {
-                let col_w = (avail_w - 10.0) * 0.5;
+                let col_gap = 10.0_f32;
+                let col_w = ((avail_w - col_gap) * 0.5).max(320.0);
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
                     ui.allocate_ui_with_layout(
                         egui::vec2(col_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| render_col_a(ui, tosu, selected_widget),
+                        |ui| {
+                            ui.set_max_width(col_w);
+                            render_col_a(ui, tosu, selected_widget);
+                        },
                     );
-                    ui.add_space(10.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(col_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| render_col_b(ui, tosu, selected_widget),
+                        |ui| {
+                            ui.set_max_width(col_w);
+                            render_col_b(ui, tosu, selected_widget);
+                        },
                     );
                 });
             } else {
@@ -423,6 +458,7 @@ pub fn render_plugins_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_norm_controls(
     ui: &mut Ui,
     _id: &str,
@@ -430,26 +466,56 @@ fn render_norm_controls(
     ny: &mut f32,
     op: &mut f64,
     scale: &mut f64,
+    border_override: &mut Option<f64>,
+    global_border: f64,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("X%:");
-        let mut x_pct = (*nx * 100.0).clamp(0.0, 100.0);
-        if ui.add(egui::DragValue::new(&mut x_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
-            *nx = x_pct / 100.0;
-        }
-        ui.label("Y%:");
-        let mut y_pct = (*ny * 100.0).clamp(0.0, 100.0);
-        if ui.add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
-            *ny = y_pct / 100.0;
-        }
-        ui.label("独立大小:");
-        if ui.add(egui::Slider::new(scale, 0.5..=2.0).fixed_decimals(2).suffix("x")).changed() {
-            *scale = scale.clamp(0.4, 2.5);
-        }
-        ui.label("独立透明:");
-        let mut op_pct = (*op * 100.0).round().clamp(15.0, 100.0);
-        if ui.add(egui::Slider::new(&mut op_pct, 15.0..=100.0).suffix("%")).changed() {
-            *op = op_pct / 100.0;
-        }
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = 104.0;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("X%:");
+            let mut x_pct = (*nx * 100.0).clamp(0.0, 100.0);
+            if ui.add(egui::DragValue::new(&mut x_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
+                *nx = x_pct / 100.0;
+            }
+            ui.label("Y%:");
+            let mut y_pct = (*ny * 100.0).clamp(0.0, 100.0);
+            if ui.add(egui::DragValue::new(&mut y_pct).range(0.0..=100.0).speed(0.5).suffix("%")).changed() {
+                *ny = y_pct / 100.0;
+            }
+            ui.label("独立大小:");
+            if ui.add(egui::Slider::new(scale, 0.5..=2.0).fixed_decimals(2).suffix("x")).changed() {
+                *scale = scale.clamp(0.4, 2.5);
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("独立透明:");
+            let mut op_pct = (*op * 100.0).round().clamp(15.0, 100.0);
+            if ui.add(egui::Slider::new(&mut op_pct, 15.0..=100.0).suffix("%")).changed() {
+                *op = op_pct / 100.0;
+            }
+            ui.label("独立边框:");
+            let effective_bd = border_override.unwrap_or(global_border).clamp(0.0, 1.0);
+            let mut bd_pct = (effective_bd * 100.0).round();
+            if ui
+                .add(egui::Slider::new(&mut bd_pct, 0.0..=100.0).suffix("%"))
+                .on_hover_text("独立控制该组件边框透明度（即使全局为 0% 也可单独开启，或全局开启时单独隐藏）")
+                .changed()
+            {
+                *border_override = Some((bd_pct / 100.0).clamp(0.0, 1.0));
+            }
+            if border_override.is_some() {
+                if ui.small_button("跟随全局").clicked() {
+                    *border_override = None;
+                }
+            } else {
+                ui.label(
+                    RichText::new(format!("(全局 {:.0}%)", global_border.clamp(0.0, 1.0) * 100.0))
+                        .size(11.0)
+                        .color(ui.visuals().weak_text_color()),
+                );
+            }
+        });
     });
 }

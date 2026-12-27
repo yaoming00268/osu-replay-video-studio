@@ -165,9 +165,9 @@ namespace OsuReplayRenderer.Engine
         private Box? liveDanRcBadgeBg;
         private SpriteText? liveDanRcDegText;
         private Box? liveDanRcDegBg;
-        private CircularContainer? liveDanRcDegPill;
+        private Container? liveDanRcDegPill;
         private SpriteText? liveDanLnText;
-        private CircularContainer? liveDanLnPill;
+        private Container? liveDanLnPill;
         private SpriteText? liveDanSrText;
         private SpriteText? liveDanPeakText;
         private Box[]? liveDanProgressSegs;
@@ -178,6 +178,7 @@ namespace OsuReplayRenderer.Engine
 
         // User Key Overlay widget controls (Widget #7)
         private KeyCapVisual[]? keyCaps;
+        private float keyOverlayBorderAlpha;
         private SpriteText? keyOverlayLiveKpsText;
         private SpriteText? keyOverlayPeakKpsText;
         private SpriteText? keyOverlayAvgKpsText;
@@ -851,19 +852,25 @@ namespace OsuReplayRenderer.Engine
             widgetSlots.Add(new WidgetSlot(card, baseWidth, position, (float)offsetX, (float)offsetY, (float)normX, (float)normY, clampedScale));
         }
 
-        private WidgetCard CreateCardShell(float width)
+        private float ResolveWidgetBorderOpacity(double? perWidgetOverride)
+        {
+            double raw = perWidgetOverride ?? cfg.BorderOpacity;
+            return double.IsFinite(raw) ? Clamp01((float)raw) : 0f;
+        }
+
+        private WidgetCard CreateCardShell(float width, float borderAlpha)
         {
             float corner = Math.Clamp((float)cfg.CornerRadius, 0f, 36f);
             float bgAlpha = Clamp01((float)cfg.CardBgOpacity);
-            float borderAlpha = Clamp01((float)cfg.BorderOpacity);
 
-            return new WidgetCard(width, corner, bgAlpha, borderAlpha, theme);
+            return new WidgetCard(width, corner, bgAlpha, Clamp01(borderAlpha), theme);
         }
 
         // 1) DAN / DIFFICULTY CARD: Mania RC/LN Dan + Degree + Sunny SR + Pattern Analysis (or Standard tier badge)
         private WidgetCard BuildDanWidget(float cardWidth)
         {
-            var card = CreateCardShell(cardWidth);
+            float danBorderAlpha = ResolveWidgetBorderOpacity(cfg.DanBorderOpacity);
+            var card = CreateCardShell(cardWidth, danBorderAlpha);
 
             bool hasCustomDan = !string.IsNullOrWhiteSpace(cfg.CustomDanLabel);
             bool isManiaRich = analysis.IsMania && !hasCustomDan && !string.IsNullOrWhiteSpace(analysis.RcDanLabel);
@@ -896,7 +903,8 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(degCol, 0.35f) : Brighten(degCol, 0.28f),
                         10f,
                         true,
-                        WithAlpha(degCol, 0.55f)));
+                        WithAlpha(degCol, 0.55f),
+                        danBorderAlpha));
                 }
 
                 // LN Dan badge + degree pill (4K/6K/7K LN Dan)
@@ -915,7 +923,8 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(lnCol, 0.40f) : Brighten(lnCol, 0.35f),
                         10.5f,
                         true,
-                        WithAlpha(lnCol, 0.65f)));
+                        WithAlpha(lnCol, 0.65f),
+                        danBorderAlpha));
                 }
 
                 // ModeTag capsule (4K RC / LN / HB / Mix) + SV / VIBRO flags
@@ -928,19 +937,20 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(modeCol, 0.32f) : Brighten(modeCol, 0.25f),
                         10f,
                         true,
-                        WithAlpha(modeCol, 0.45f)));
+                        WithAlpha(modeCol, 0.45f),
+                        danBorderAlpha));
                 }
 
                 if (analysis.HasSv)
                 {
                     Color4 svCol = Hex("#F59E0B");
-                    topBadges.Add(CreatePillBadge("SV", WithAlpha(svCol, 0.22f), theme.IsLight ? Darken(svCol, 0.35f) : Brighten(svCol, 0.25f), 9.5f, true, WithAlpha(svCol, 0.55f)));
+                    topBadges.Add(CreatePillBadge("SV", WithAlpha(svCol, 0.22f), theme.IsLight ? Darken(svCol, 0.35f) : Brighten(svCol, 0.25f), 9.5f, true, WithAlpha(svCol, 0.55f), danBorderAlpha));
                 }
 
                 if (analysis.IsVibro)
                 {
                     Color4 vibCol = Hex("#F43F5E");
-                    topBadges.Add(CreatePillBadge("VIBRO", WithAlpha(vibCol, 0.22f), theme.IsLight ? Darken(vibCol, 0.35f) : Brighten(vibCol, 0.25f), 9.5f, true, WithAlpha(vibCol, 0.55f)));
+                    topBadges.Add(CreatePillBadge("VIBRO", WithAlpha(vibCol, 0.22f), theme.IsLight ? Darken(vibCol, 0.35f) : Brighten(vibCol, 0.25f), 9.5f, true, WithAlpha(vibCol, 0.55f), danBorderAlpha));
                 }
             }
             else
@@ -952,8 +962,8 @@ namespace OsuReplayRenderer.Engine
                 string patternTag = analysis.PatternTag?.Trim() ?? string.Empty;
                 Color4 danBadgeColor = GetDanBadgeColor(danText, theme);
 
-                topBadges.Add(CreatePillBadge(danText.ToUpperInvariant(), danBadgeColor, GetReadableTextOn(danBadgeColor), 12f, true));
-                topBadges.Add(CreatePillBadge($"★ {sr:0.00}", WithAlpha(starColor, theme.IsLight ? 0.20f : 0.24f), theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f), 11.5f, true, WithAlpha(starColor, 0.55f)));
+                topBadges.Add(CreatePillBadge(danText.ToUpperInvariant(), danBadgeColor, GetReadableTextOn(danBadgeColor), 12f, true, null, danBorderAlpha, cardWidth - 36f));
+                topBadges.Add(CreatePillBadge($"★ {sr:0.00}", WithAlpha(starColor, theme.IsLight ? 0.20f : 0.24f), theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f), 11.5f, true, WithAlpha(starColor, 0.55f), danBorderAlpha));
 
                 if (!string.IsNullOrEmpty(patternTag))
                 {
@@ -962,7 +972,9 @@ namespace OsuReplayRenderer.Engine
                         WithAlpha(theme.AccentSecondary, theme.IsLight ? 0.16f : 0.20f),
                         theme.IsLight ? Darken(theme.AccentSecondary, 0.30f) : Brighten(theme.AccentSecondary, 0.25f),
                         10.5f,
-                        false));
+                        false,
+                        null,
+                        danBorderAlpha));
                 }
             }
 
@@ -983,7 +995,8 @@ namespace OsuReplayRenderer.Engine
                     theme.IsLight ? Darken(starColor, 0.35f) : Brighten(starColor, 0.25f),
                     10.5f,
                     true,
-                    WithAlpha(starColor, 0.50f)));
+                    WithAlpha(starColor, 0.50f),
+                    danBorderAlpha));
 
                 if (cfg.ShowSunnySr && analysis.SunnyStarRating > 0)
                 {
@@ -994,7 +1007,8 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(ssrCol, 0.35f) : Brighten(ssrCol, 0.28f),
                         10.5f,
                         true,
-                        WithAlpha(ssrCol, 0.55f)));
+                        WithAlpha(ssrCol, 0.55f),
+                        danBorderAlpha));
                 }
 
                 if (cfg.ShowSunnySr && cfg.ShowLnDan && analysis.ShowLnDan && analysis.SunnyLnStarRating > 0)
@@ -1006,7 +1020,8 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(lnSrCol, 0.38f) : Brighten(lnSrCol, 0.28f),
                         10.5f,
                         true,
-                        WithAlpha(lnSrCol, 0.50f)));
+                        WithAlpha(lnSrCol, 0.50f),
+                        danBorderAlpha));
                 }
             }
 
@@ -1014,7 +1029,7 @@ namespace OsuReplayRenderer.Engine
 
             if (formattedMods.Length == 0)
             {
-                modRow.Add(CreatePillBadge("NM", WithAlpha(theme.TextMuted, 0.16f), theme.TextMuted, 10f, true));
+                modRow.Add(CreatePillBadge("NM", WithAlpha(theme.TextMuted, 0.16f), theme.TextMuted, 10f, true, null, danBorderAlpha));
             }
             else
             {
@@ -1028,7 +1043,8 @@ namespace OsuReplayRenderer.Engine
                         theme.IsLight ? Darken(mc, 0.32f) : Brighten(mc, 0.28f),
                         10f,
                         true,
-                        WithAlpha(mc, 0.45f)));
+                        WithAlpha(mc, 0.45f),
+                        danBorderAlpha));
                 }
             }
 
@@ -1044,7 +1060,7 @@ namespace OsuReplayRenderer.Engine
             // Mania Pattern Analysis section (键型分析: Category + Top 3 clusters with BPM & share bars)
             if (analysis.IsMania && cfg.ShowPatternAnalysis && analysis.TopPatterns.Count > 0)
             {
-                card.Body.Add(BuildManiaPatternSection());
+                card.Body.Add(BuildManiaPatternSection(danBorderAlpha));
             }
 
             string bpmText = $"{analysis.ModdedBpm:0.#} BPM";
@@ -1105,10 +1121,11 @@ namespace OsuReplayRenderer.Engine
                 {
                     RelativeSizeAxes = Axes.Both,
                     Padding = new MarginPadding { Horizontal = 1.5f },
-                    Child = new CircularContainer
+                    Child = new Container
                     {
                         RelativeSizeAxes = Axes.Both,
                         Masking = true,
+                        CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.25f, 0f, 2f),
                         Child = new Box
                         {
                             RelativeSizeAxes = Axes.Both,
@@ -1123,7 +1140,7 @@ namespace OsuReplayRenderer.Engine
             return grid;
         }
 
-        private Drawable BuildManiaPatternSection()
+        private Drawable BuildManiaPatternSection(float borderAlpha)
         {
             var container = new FillFlowContainer
             {
@@ -1134,14 +1151,17 @@ namespace OsuReplayRenderer.Engine
                 Margin = new MarginPadding { Top = 2f }
             };
 
-            // Subtle separator
-            container.Add(new Box
+            // Subtle separator (strictly respects per-widget border opacity; omitted at 0%)
+            if (borderAlpha > 0.005f)
             {
-                RelativeSizeAxes = Axes.X,
-                Height = 1f,
-                Colour = WithAlpha(theme.Border, 0.35f),
-                Margin = new MarginPadding { Bottom = 2f }
-            });
+                container.Add(new Box
+                {
+                    RelativeSizeAxes = Axes.X,
+                    Height = 1f,
+                    Colour = WithAlpha(theme.Border, 0.35f * borderAlpha),
+                    Margin = new MarginPadding { Bottom = 2f }
+                });
+            }
 
             string cat = string.IsNullOrWhiteSpace(analysis.PatternCategory) ? "Pattern" : analysis.PatternCategory;
             container.Add(new Container
@@ -1210,11 +1230,12 @@ namespace OsuReplayRenderer.Engine
                                 }
                             }
                         },
-                        new CircularContainer
+                        new Container
                         {
                             RelativeSizeAxes = Axes.X,
                             Height = 3.5f,
                             Masking = true,
+                            CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.25f, 0f, 1.75f),
                             Children = new Drawable[]
                             {
                                 new Box
@@ -1242,7 +1263,8 @@ namespace OsuReplayRenderer.Engine
         // 2) UR OVERLAY: rounded pill error bar + alpha-faded ticks + mean needle
         private WidgetCard BuildUrWidget()
         {
-            var card = CreateCardShell(UrWidth);
+            float urBorderAlpha = ResolveWidgetBorderOpacity(cfg.UrBorderOpacity);
+            var card = CreateCardShell(UrWidth, urBorderAlpha);
 
             urValueText = new SpriteText
             {
@@ -1299,7 +1321,8 @@ namespace OsuReplayRenderer.Engine
 
                 errorTickLayer = new Container
                 {
-                    RelativeSizeAxes = Axes.Both
+                    RelativeSizeAxes = Axes.Both,
+                    Masking = true
                 };
 
                 meanNeedleBox = new Box
@@ -1329,6 +1352,48 @@ namespace OsuReplayRenderer.Engine
                     }
                 };
 
+                float pillBarRadius = Math.Clamp((float)cfg.CornerRadius * 0.45f, 0f, 6f);
+                bool pillBarBorder = urBorderAlpha > 0.005f;
+                var pillBarBorderCol = pillBarBorder
+                    ? WithAlpha(theme.Border, Math.Clamp(urBorderAlpha * 0.7f, 0.0f, 0.6f))
+                    : Color4.Transparent;
+                bool pillBarNativeBorder = pillBarBorder && pillBarRadius > 0.5f;
+                var pillBarTrackChildren = new List<Drawable>
+                {
+                    // Outer 50 window track
+                    new Box
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Colour = WithAlpha(theme.Colour50, theme.IsLight ? 0.35f : 0.28f)
+                    },
+                    // Middle 100 window
+                    new Box
+                    {
+                        Anchor = Anchor.Centre,
+                        Origin = Anchor.Centre,
+                        RelativeSizeAxes = Axes.Both,
+                        Width = ratio100,
+                        Colour = WithAlpha(theme.Colour100, theme.IsLight ? 0.42f : 0.34f)
+                    },
+                    // Inner 300 window
+                    new Box
+                    {
+                        Anchor = Anchor.Centre,
+                        Origin = Anchor.Centre,
+                        RelativeSizeAxes = Axes.Both,
+                        Width = ratio300,
+                        Colour = WithAlpha(theme.Colour300, theme.IsLight ? 0.48f : 0.40f)
+                    },
+                    // Subtle dark pill veil for crisp tick contrast
+                    new Box
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Colour = WithAlpha(theme.ErrorBarTrack, 0.45f)
+                    }
+                };
+                if (pillBarBorder && !pillBarNativeBorder)
+                    pillBarTrackChildren.Add(new SquareBorderOverlay(1.5f, pillBarBorderCol));
+
                 var pillBar = new Container
                 {
                     RelativeSizeAxes = Axes.X,
@@ -1336,50 +1401,17 @@ namespace OsuReplayRenderer.Engine
                     Margin = new MarginPadding { Top = 2f },
                     Children = new Drawable[]
                     {
-                        new CircularContainer
+                        new Container
                         {
                             RelativeSizeAxes = Axes.X,
                             Height = 12f,
                             Anchor = Anchor.Centre,
                             Origin = Anchor.Centre,
                             Masking = true,
-                            BorderThickness = cfg.BorderOpacity > 0.005 ? 1f : 0f,
-                            BorderColour = cfg.BorderOpacity > 0.005
-                                ? WithAlpha(theme.Border, Math.Clamp((float)cfg.BorderOpacity * 0.7f, 0.0f, 0.6f))
-                                : Color4.Transparent,
-                            Children = new Drawable[]
-                            {
-                                // Outer 50 window track
-                                new Box
-                                {
-                                    RelativeSizeAxes = Axes.Both,
-                                    Colour = WithAlpha(theme.Colour50, theme.IsLight ? 0.35f : 0.28f)
-                                },
-                                // Middle 100 window
-                                new Box
-                                {
-                                    Anchor = Anchor.Centre,
-                                    Origin = Anchor.Centre,
-                                    RelativeSizeAxes = Axes.Both,
-                                    Width = ratio100,
-                                    Colour = WithAlpha(theme.Colour100, theme.IsLight ? 0.42f : 0.34f)
-                                },
-                                // Inner 300 window
-                                new Box
-                                {
-                                    Anchor = Anchor.Centre,
-                                    Origin = Anchor.Centre,
-                                    RelativeSizeAxes = Axes.Both,
-                                    Width = ratio300,
-                                    Colour = WithAlpha(theme.Colour300, theme.IsLight ? 0.48f : 0.40f)
-                                },
-                                // Subtle dark pill veil for crisp tick contrast
-                                new Box
-                                {
-                                    RelativeSizeAxes = Axes.Both,
-                                    Colour = WithAlpha(theme.ErrorBarTrack, 0.45f)
-                                }
-                            }
+                            CornerRadius = pillBarRadius,
+                            BorderThickness = pillBarNativeBorder ? 1f : 0f,
+                            BorderColour = pillBarNativeBorder ? pillBarBorderCol : Color4.Transparent,
+                            Children = pillBarTrackChildren
                         },
                         // Center 0ms hairline
                         new Box
@@ -1429,7 +1461,8 @@ namespace OsuReplayRenderer.Engine
         // 3) PP COUNTER: live PP + accuracy + individually color-coded judgement buckets with colored dots
         private WidgetCard BuildPpWidget()
         {
-            var card = CreateCardShell(PpWidth);
+            float ppBorderAlpha = ResolveWidgetBorderOpacity(cfg.PpBorderOpacity);
+            var card = CreateCardShell(PpWidth, ppBorderAlpha);
 
             ppValueText = new SpriteText
             {
@@ -1502,21 +1535,27 @@ namespace OsuReplayRenderer.Engine
                     WithAlpha(theme.AccentSecondary, 0.20f),
                     theme.IsLight ? Darken(theme.AccentSecondary, 0.25f) : Brighten(theme.AccentSecondary, 0.22f),
                     9.5f,
-                    true));
+                    true,
+                    null,
+                    ppBorderAlpha,
+                    PpWidth - 96f));
             }
 
             card.Body.Add(subRow);
 
             if (cfg.ShowHitCounts)
             {
-                var divider = new Box
+                if (ppBorderAlpha > 0.005f)
                 {
-                    RelativeSizeAxes = Axes.X,
-                    Height = 1f,
-                    Margin = new MarginPadding { Vertical = 2f },
-                    Colour = WithAlpha(theme.Border, Math.Clamp((float)cfg.BorderOpacity * 0.65f, 0.10f, 0.45f))
-                };
-                card.Body.Add(divider);
+                    var divider = new Box
+                    {
+                        RelativeSizeAxes = Axes.X,
+                        Height = 1f,
+                        Margin = new MarginPadding { Vertical = 2f },
+                        Colour = WithAlpha(theme.Border, Math.Clamp(ppBorderAlpha * 0.65f, 0f, 0.45f))
+                    };
+                    card.Body.Add(divider);
+                }
 
                 // Individually color-coded judgement buckets + colored dots:
                 // MAX gold/white, 300 cyan, 200 lavender, 100 emerald, 50 amber, Miss coral
@@ -1620,7 +1659,8 @@ namespace OsuReplayRenderer.Engine
         // 4) STRAIN / DENSITY GRAPH: glowing played bars vs dimmed unplayed bars + playhead
         private WidgetCard BuildStrainWidget()
         {
-            var card = CreateCardShell(StrainWidth);
+            float strainBorderAlpha = ResolveWidgetBorderOpacity(cfg.StrainBorderOpacity);
+            var card = CreateCardShell(StrainWidth, strainBorderAlpha);
 
             strainCurrentText = new SpriteText
             {
@@ -1652,11 +1692,11 @@ namespace OsuReplayRenderer.Engine
                 RelativeSizeAxes = Axes.X,
                 Height = 52f,
                 Masking = true,
-                CornerRadius = Math.Min(6f, Math.Max(2f, (float)cfg.CornerRadius * 0.45f)),
+                CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.45f, 0f, 6f),
                 Child = new Box
                 {
                     RelativeSizeAxes = Axes.Both,
-                    Colour = WithAlpha(theme.CardBgAlt, 0.55f)
+                    Colour = WithAlpha(theme.CardBgAlt, 0.55f * Clamp01((float)cfg.CardBgOpacity))
                 }
             };
 
@@ -1735,7 +1775,8 @@ namespace OsuReplayRenderer.Engine
         // 5) KPS COUNTER: bold tabular readout + live horizontal activity bar
         private WidgetCard BuildKpsWidget()
         {
-            var card = CreateCardShell(KpsWidth);
+            float kpsBorderAlpha = ResolveWidgetBorderOpacity(cfg.KpsBorderOpacity);
+            var card = CreateCardShell(KpsWidth, kpsBorderAlpha);
 
             kpsValueText = new SpriteText
             {
@@ -1818,19 +1859,19 @@ namespace OsuReplayRenderer.Engine
                 Colour = WithAlpha(theme.TextPrimary, 0.85f)
             };
 
-            var barTrack = new CircularContainer
+            var barTrack = new Container
             {
                 RelativeSizeAxes = Axes.X,
                 Height = 8f,
                 Masking = true,
-                CornerRadius = 4f,
+                CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.35f, 0f, 4f),
                 Margin = new MarginPadding { Top = 2f },
                 Children = new Drawable[]
                 {
                     new Box
                     {
                         RelativeSizeAxes = Axes.Both,
-                        Colour = WithAlpha(theme.CardBgAlt, 0.85f)
+                        Colour = WithAlpha(theme.CardBgAlt, Math.Max(0.28f, 0.85f * Clamp01((float)cfg.CardBgOpacity)))
                     },
                     kpsBarFill,
                     kpsPeakMarker
@@ -1844,7 +1885,8 @@ namespace OsuReplayRenderer.Engine
         // 6) LIVE DAN WIDGET: real-time windowed RC/LN Dan + degree + live/peak SR + sparkline
         private WidgetCard BuildLiveDanWidget()
         {
-            var card = CreateCardShell(LiveDanWidth);
+            float liveDanBorderAlpha = ResolveWidgetBorderOpacity(cfg.LiveDanBorderOpacity);
+            var card = CreateCardShell(LiveDanWidth, liveDanBorderAlpha);
             double winSec = Math.Clamp(cfg.LiveDanWindowSeconds, 2.0, 12.0);
 
             card.Body.Add(new Container
@@ -1897,10 +1939,12 @@ namespace OsuReplayRenderer.Engine
                 Colour = theme.TextPrimary,
                 Margin = new MarginPadding { Horizontal = 6f, Vertical = 3f }
             };
-            liveDanRcDegPill = new CircularContainer
+            float liveDanBadgeRadius = Math.Clamp((float)cfg.CornerRadius * 0.5f, 0f, 9f);
+            liveDanRcDegPill = new Container
             {
                 AutoSizeAxes = Axes.Both,
                 Masking = true,
+                CornerRadius = liveDanBadgeRadius,
                 Alpha = 0f,
                 Children = new Drawable[] { liveDanRcDegBg, liveDanRcDegText }
             };
@@ -1912,20 +1956,28 @@ namespace OsuReplayRenderer.Engine
                 Colour = Hex("#22D3EE"),
                 Margin = new MarginPadding { Horizontal = 6f, Vertical = 3f }
             };
-            liveDanLnPill = new CircularContainer
+            bool liveDanLnHasBorder = liveDanBorderAlpha > 0.005f;
+            var liveDanLnBorderCol = liveDanLnHasBorder
+                ? WithAlpha(Hex("#06B6D4"), 0.65f * liveDanBorderAlpha)
+                : Color4.Transparent;
+            bool liveDanLnNativeBorder = liveDanLnHasBorder && liveDanBadgeRadius > 0.5f;
+            var liveDanLnChildren = new List<Drawable>
+            {
+                new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(Hex("#06B6D4"), 0.22f) },
+                liveDanLnText
+            };
+            if (liveDanLnHasBorder && !liveDanLnNativeBorder)
+                liveDanLnChildren.Add(new SquareBorderOverlay(1.5f, liveDanLnBorderCol));
+
+            liveDanLnPill = new Container
             {
                 AutoSizeAxes = Axes.Both,
                 Masking = true,
-                BorderThickness = cfg.BorderOpacity > 0.005 ? 1f : 0f,
-                BorderColour = cfg.BorderOpacity > 0.005
-                    ? WithAlpha(Hex("#06B6D4"), 0.65f * Clamp01((float)cfg.BorderOpacity))
-                    : Color4.Transparent,
+                CornerRadius = liveDanBadgeRadius,
+                BorderThickness = liveDanLnNativeBorder ? 1f : 0f,
+                BorderColour = liveDanLnNativeBorder ? liveDanLnBorderCol : Color4.Transparent,
                 Alpha = 0f,
-                Children = new Drawable[]
-                {
-                    new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(Hex("#06B6D4"), 0.22f) },
-                    liveDanLnText
-                }
+                Children = liveDanLnChildren
             };
 
             card.Body.Add(new FillFlowContainer
@@ -1936,10 +1988,11 @@ namespace OsuReplayRenderer.Engine
                 Spacing = new Vector2(4f, 4f),
                 Children = new Drawable[]
                 {
-                    new CircularContainer
+                    new Container
                     {
                         AutoSizeAxes = Axes.Both,
                         Masking = true,
+                        CornerRadius = liveDanBadgeRadius,
                         Children = new Drawable[] { liveDanRcBadgeBg, liveDanRcBadgeText }
                     },
                     liveDanRcDegPill,
@@ -1994,7 +2047,13 @@ namespace OsuReplayRenderer.Engine
                 {
                     RelativeSizeAxes = Axes.Both,
                     Padding = new MarginPadding { Horizontal = 1.5f },
-                    Child = new CircularContainer { RelativeSizeAxes = Axes.Both, Masking = true, Child = box }
+                    Child = new Container
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Masking = true,
+                        CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.25f, 0f, 2f),
+                        Child = box
+                    }
                 };
             }
             segGrid.Content = new[] { segCells };
@@ -2007,8 +2066,8 @@ namespace OsuReplayRenderer.Engine
                 RelativeSizeAxes = Axes.X,
                 Height = 32f,
                 Masking = true,
-                CornerRadius = 4f,
-                Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.55f) }
+                CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.35f, 0f, 6f),
+                Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.55f * Clamp01((float)cfg.CardBgOpacity)) }
             };
 
             const int sparkBuckets = 48;
@@ -2080,7 +2139,8 @@ namespace OsuReplayRenderer.Engine
         // 7) USER KEY OVERLAY WIDGET: customizable key labels + trails + per-key counts + KPS footer
         private WidgetCard BuildKeyOverlayWidget(float cardWidth, ReplayKeyTimeline timeline)
         {
-            var card = CreateCardShell(cardWidth);
+            keyOverlayBorderAlpha = ResolveWidgetBorderOpacity(cfg.KeyOverlayBorderOpacity);
+            var card = CreateCardShell(cardWidth, keyOverlayBorderAlpha);
             int keyCount = timeline.KeyCount;
             string[] labels = ReplayKeyTimeline.ParseUserKeyLabels(cfg.KeyOverlayKeys, keyCount);
             keyCaps = new KeyCapVisual[keyCount];
@@ -2114,8 +2174,8 @@ namespace OsuReplayRenderer.Engine
                         RelativeSizeAxes = Axes.X,
                         Height = KeyTrailHeight,
                         Masking = true,
-                        CornerRadius = 4f,
-                        Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.40f) }
+                        CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.35f, 0f, 6f),
+                        Child = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.40f * Clamp01((float)cfg.CardBgOpacity)) }
                     };
                     for (int t = 0; t < MaxTrailsPerLane; t++)
                     {
@@ -2136,7 +2196,12 @@ namespace OsuReplayRenderer.Engine
                     laneStack.Add(trailBox);
                 }
 
-                var capBg = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, 0.90f) };
+                float capRadius = Math.Clamp((float)cfg.CornerRadius * 0.5f, 0f, 12f);
+                bool capHasBorder = keyOverlayBorderAlpha > 0.005f;
+                bool capUseNativeBorder = capHasBorder && capRadius > 0.5f;
+                float initCapBgAlpha = Clamp01((float)cfg.CardBgOpacity * 1.15f);
+                float effectiveInitCapBgAlpha = initCapBgAlpha > 0.005f ? initCapBgAlpha : (capUseNativeBorder ? 0.0005f : 0f);
+                var capBg = new Box { RelativeSizeAxes = Axes.Both, Colour = WithAlpha(theme.CardBgAlt, effectiveInitCapBgAlpha) };
                 var capLabel = new SpriteText
                 {
                     Anchor = Anchor.Centre,
@@ -2156,22 +2221,31 @@ namespace OsuReplayRenderer.Engine
                     Colour = theme.TextMuted
                 };
 
-                var capContainer = new CircularContainer
+                var capInitBorderCol = capHasBorder
+                    ? WithAlpha(theme.Border, 0.70f * keyOverlayBorderAlpha)
+                    : Color4.Transparent;
+                SquareBorderOverlay? capSquareBorder = (capHasBorder && !capUseNativeBorder)
+                    ? new SquareBorderOverlay(1.5f, capInitBorderCol)
+                    : null;
+
+                var capChildren = new List<Drawable> { capBg, capLabel, capCount };
+                if (capSquareBorder != null)
+                    capChildren.Add(capSquareBorder);
+
+                var capContainer = new Container
                 {
                     RelativeSizeAxes = Axes.X,
                     Height = 36f,
                     Masking = true,
-                    CornerRadius = Math.Clamp((float)cfg.CornerRadius * 0.5f, 0f, 12f),
-                    BorderThickness = cfg.BorderOpacity > 0.005 ? 1.25f : 0f,
-                    BorderColour = cfg.BorderOpacity > 0.005
-                        ? WithAlpha(theme.Border, 0.50f * Clamp01((float)cfg.BorderOpacity))
-                        : Color4.Transparent,
-                    Children = new Drawable[] { capBg, capLabel, capCount }
+                    CornerRadius = capRadius,
+                    BorderThickness = capUseNativeBorder ? 1.5f : 0f,
+                    BorderColour = capUseNativeBorder ? capInitBorderCol : Color4.Transparent,
+                    Children = capChildren
                 };
 
                 laneStack.Add(capContainer);
                 laneDrawables[k] = laneStack;
-                keyCaps[k] = new KeyCapVisual(capContainer, capBg, capLabel, capCount, trailPool);
+                keyCaps[k] = new KeyCapVisual(capContainer, capBg, capLabel, capCount, trailPool, capSquareBorder);
             }
 
             lanesGrid.Content = new[] { laneDrawables };
@@ -2212,12 +2286,15 @@ namespace OsuReplayRenderer.Engine
                     Colour = theme.TextMuted
                 };
 
-                card.Body.Add(new Box
+                if (keyOverlayBorderAlpha > 0.005f)
                 {
-                    RelativeSizeAxes = Axes.X,
-                    Height = 1f,
-                    Colour = WithAlpha(theme.Border, 0.30f)
-                });
+                    card.Body.Add(new Box
+                    {
+                        RelativeSizeAxes = Axes.X,
+                        Height = 1f,
+                        Colour = WithAlpha(theme.Border, 0.30f * keyOverlayBorderAlpha)
+                    });
+                }
                 card.Body.Add(new Container
                 {
                     RelativeSizeAxes = Axes.X,
@@ -2241,31 +2318,47 @@ namespace OsuReplayRenderer.Engine
             Color4 fg,
             float fontSize,
             bool bold,
-            Color4? borderColor = null)
+            Color4? borderColor = null,
+            float? borderOpacityOverride = null,
+            float? maxTextWidth = null)
         {
-            float bdAlpha = Clamp01((float)cfg.BorderOpacity);
+            float bdAlpha = borderOpacityOverride.HasValue ? Clamp01(borderOpacityOverride.Value) : Clamp01((float)cfg.BorderOpacity);
             bool showBorder = borderColor.HasValue && bdAlpha > 0.005f;
-            var pill = new CircularContainer
+            var label = new SpriteText
+            {
+                Text = text,
+                Font = UiFont(fontSize, bold),
+                Colour = fg,
+                Margin = new MarginPadding { Horizontal = 8f, Vertical = 3f }
+            };
+            if (maxTextWidth.HasValue && maxTextWidth.Value > 16f)
+            {
+                label.MaxWidth = maxTextWidth.Value;
+                label.Truncate = true;
+            }
+            float badgeRadius = Math.Clamp((float)cfg.CornerRadius * 0.5f, 0f, 9f);
+            var resolvedBorderCol = showBorder ? WithAlpha(borderColor!.Value, borderColor.Value.A * bdAlpha) : Color4.Transparent;
+            bool useNativeBorder = showBorder && badgeRadius > 0.5f;
+            var pillChildren = new List<Drawable>
+            {
+                new Box
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Colour = bg
+                },
+                label
+            };
+            if (showBorder && !useNativeBorder)
+                pillChildren.Add(new SquareBorderOverlay(1.5f, resolvedBorderCol));
+
+            var pill = new Container
             {
                 AutoSizeAxes = Axes.Both,
                 Masking = true,
-                BorderThickness = showBorder ? 1f : 0f,
-                BorderColour = showBorder ? WithAlpha(borderColor!.Value, borderColor.Value.A * bdAlpha) : Color4.Transparent,
-                Children = new Drawable[]
-                {
-                    new Box
-                    {
-                        RelativeSizeAxes = Axes.Both,
-                        Colour = bg
-                    },
-                    new SpriteText
-                    {
-                        Text = text,
-                        Font = UiFont(fontSize, bold),
-                        Colour = fg,
-                        Margin = new MarginPadding { Horizontal = 8f, Vertical = 3f }
-                    }
-                }
+                CornerRadius = badgeRadius,
+                BorderThickness = useNativeBorder ? 1f : 0f,
+                BorderColour = useNativeBorder ? resolvedBorderCol : Color4.Transparent,
+                Children = pillChildren
             };
 
             return pill;
@@ -2483,7 +2576,7 @@ namespace OsuReplayRenderer.Engine
             float progress = (float)Math.Clamp(currentGameplayTimeMs / totalMs, 0.0, 1.0);
 
             if (strainPlayhead != null)
-                strainPlayhead.X = progress;
+                strainPlayhead.X = Math.Clamp(progress, 0.008f, 0.992f);
 
             if (strainTimeText != null)
                 strainTimeText.Text = $"{FormatTime(currentGameplayTimeMs)} / {FormatTime(totalMs)}";
@@ -2583,7 +2676,7 @@ namespace OsuReplayRenderer.Engine
             double totalMs = Math.Max(1.0, analysis.BeatmapLengthMs);
             float progress = (float)Math.Clamp(currentGameplayTimeMs / totalMs, 0.0, 1.0);
             if (liveDanPlayhead != null)
-                liveDanPlayhead.X = progress;
+                liveDanPlayhead.X = Math.Clamp(progress, 0.008f, 0.992f);
 
             int playedIdx = (int)Math.Floor(progress * liveDanSparkBars.Count);
             for (int i = 0; i < liveDanSparkBars.Count; i++)
@@ -2706,18 +2799,28 @@ namespace OsuReplayRenderer.Engine
                     cap.Bg.Colour = theme.Accent;
                     cap.Label.Colour = GetReadableTextOn(theme.Accent);
                     cap.CountText.Colour = WithAlpha(GetReadableTextOn(theme.Accent), 0.85f);
-                    cap.Container.BorderColour = cfg.BorderOpacity > 0.005
-                        ? WithAlpha(Brighten(theme.Accent, 0.35f), Clamp01((float)cfg.BorderOpacity))
+                    var pressedBd = keyOverlayBorderAlpha > 0.005f
+                        ? WithAlpha(Brighten(theme.Accent, 0.35f), keyOverlayBorderAlpha)
                         : Color4.Transparent;
+                    if (cap.SquareBorder != null)
+                        cap.SquareBorder.SetBorderColour(pressedBd);
+                    else if (cap.Container.BorderThickness > 0f)
+                        cap.Container.BorderColour = pressedBd;
                 }
                 else
                 {
-                    cap.Bg.Colour = WithAlpha(theme.CardBgAlt, Clamp01((float)cfg.CardBgOpacity * 1.15f));
+                    float idleBgAlpha = Clamp01((float)cfg.CardBgOpacity * 1.15f);
+                    float effectiveIdleBgAlpha = idleBgAlpha > 0.005f ? idleBgAlpha : (cap.Container.BorderThickness > 0f ? 0.0005f : 0f);
+                    cap.Bg.Colour = WithAlpha(theme.CardBgAlt, effectiveIdleBgAlpha);
                     cap.Label.Colour = theme.TextPrimary;
                     cap.CountText.Colour = theme.TextMuted;
-                    cap.Container.BorderColour = cfg.BorderOpacity > 0.005
-                        ? WithAlpha(theme.Border, 0.50f * Clamp01((float)cfg.BorderOpacity))
+                    var idleBd = keyOverlayBorderAlpha > 0.005f
+                        ? WithAlpha(theme.Border, 0.70f * keyOverlayBorderAlpha)
                         : Color4.Transparent;
+                    if (cap.SquareBorder != null)
+                        cap.SquareBorder.SetBorderColour(idleBd);
+                    else if (cap.Container.BorderThickness > 0f)
+                        cap.Container.BorderColour = idleBd;
                 }
 
                 if (cap.TrailPool != null)
@@ -3162,10 +3265,20 @@ namespace OsuReplayRenderer.Engine
                 Masking = true;
                 CornerRadius = cornerRadius;
                 bool hasBorder = borderOpacity > 0.005f;
-                BorderThickness = hasBorder ? 1.25f : 0f;
-                BorderColour = hasBorder ? WithAlpha(theme.Border, borderOpacity) : Color4.Transparent;
+                var resolvedBorderCol = hasBorder ? WithAlpha(theme.Border, borderOpacity) : Color4.Transparent;
+                // Strictly mutually exclusive:
+                // - Rounded corners (> 0.5f): native osu.Framework masking border (getRoundedColor in sh_Masking.h)
+                //   composites borderColour via Porter-Duff Source-Over independently of content alpha, requiring
+                //   only a full-size background Box (with 0.0005f sub-quantization alpha floor when cardBgOpacity == 0).
+                // - Square corners (<= 0.5f): osu.Framework skips the rounded border shader at CornerRadius == 0,
+                //   so draw an exact 4-edge pixel-crisp SquareBorderOverlay instead.
+                bool useNativeBorder = hasBorder && cornerRadius > 0.5f;
+                BorderThickness = useNativeBorder ? 1.5f : 0f;
+                BorderColour = useNativeBorder ? resolvedBorderCol : Color4.Transparent;
 
-                float shadowStrength = Math.Max(cardBgOpacity, borderOpacity);
+                // Only cast interior drop shadow when card background itself has opacity;
+                // otherwise a 0%-bg widget with a custom border gets an unwanted dark filled shadow backdrop.
+                float shadowStrength = cardBgOpacity;
                 if (shadowStrength > 0.02f)
                 {
                     EdgeEffect = new EdgeEffectParameters
@@ -3187,15 +3300,25 @@ namespace OsuReplayRenderer.Engine
                     Padding = new MarginPadding { Horizontal = 12f, Vertical = 10f }
                 };
 
-                Children = new Drawable[]
+                var children = new List<Drawable>();
+                if (cardBgOpacity > 0.005f || useNativeBorder)
                 {
-                    new Box
+                    // Use sub-quantization alpha (0.0005f -> 0/255 in RGBA8) when bg is 0% with a native border
+                    // so the Box is not culled and runs the native border shader with zero interior tint.
+                    float effectiveBgAlpha = cardBgOpacity > 0.005f ? cardBgOpacity : 0.0005f;
+                    children.Add(new Box
                     {
                         RelativeSizeAxes = Axes.Both,
-                        Colour = WithAlpha(theme.CardBg, cardBgOpacity)
-                    },
-                    Body
-                };
+                        Colour = WithAlpha(theme.CardBg, effectiveBgAlpha)
+                    });
+                }
+                children.Add(Body);
+                if (hasBorder && !useNativeBorder)
+                {
+                    children.Add(new SquareBorderOverlay(1.5f, resolvedBorderCol));
+                }
+
+                Children = children;
             }
         }
 
@@ -3232,12 +3355,62 @@ namespace OsuReplayRenderer.Engine
             Box Box,
             float NormalizedPosition);
 
+        /// <summary>
+        /// Pixel-crisp 4-edge frame used strictly when cornerRadius &lt;= 0.5f (since osu.Framework skips
+        /// native BorderThickness rendering at CornerRadius == 0).
+        /// </summary>
+        private sealed partial class SquareBorderOverlay : Container
+        {
+            private readonly Box[] edgeBoxes;
+
+            public SquareBorderOverlay(float thickness, Color4 borderColour)
+            {
+                RelativeSizeAxes = Axes.Both;
+                float edgeT = Math.Max(1.5f, thickness);
+                var top = new Box { RelativeSizeAxes = Axes.X, Height = edgeT, Anchor = Anchor.TopLeft, Origin = Anchor.TopLeft, Colour = borderColour };
+                var bottom = new Box { RelativeSizeAxes = Axes.X, Height = edgeT, Anchor = Anchor.BottomLeft, Origin = Anchor.BottomLeft, Colour = borderColour };
+                var left = new Box { RelativeSizeAxes = Axes.Both, Colour = borderColour };
+                var right = new Box { RelativeSizeAxes = Axes.Both, Colour = borderColour };
+                edgeBoxes = new[] { top, bottom, left, right };
+                Children = new Drawable[]
+                {
+                    top,
+                    bottom,
+                    new Container
+                    {
+                        RelativeSizeAxes = Axes.Y,
+                        Width = edgeT,
+                        Anchor = Anchor.TopLeft,
+                        Origin = Anchor.TopLeft,
+                        Padding = new MarginPadding { Vertical = edgeT },
+                        Child = left
+                    },
+                    new Container
+                    {
+                        RelativeSizeAxes = Axes.Y,
+                        Width = edgeT,
+                        Anchor = Anchor.TopRight,
+                        Origin = Anchor.TopRight,
+                        Padding = new MarginPadding { Vertical = edgeT },
+                        Child = right
+                    }
+                };
+            }
+
+            public void SetBorderColour(Color4 colour)
+            {
+                foreach (var b in edgeBoxes)
+                    b.Colour = colour;
+            }
+        }
+
         private readonly record struct KeyCapVisual(
-            CircularContainer Container,
+            Container Container,
             Box Bg,
             SpriteText Label,
             SpriteText CountText,
-            Box[]? TrailPool);
+            Box[]? TrailPool,
+            SquareBorderOverlay? SquareBorder);
 
         private sealed class OverlayThemePalette
         {

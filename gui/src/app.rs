@@ -82,7 +82,7 @@ pub struct OsuReplayStudioApp {
     pub(crate) selected_beatmap_md5: Option<String>,
     pub(crate) selected_library_score_ids: HashSet<String>,
     pub(crate) cover_cache: CoverArtCache,
-    pub(crate) selected_tosu_widget: usize,
+    pub(crate) selected_tosu_widget: Option<usize>,
     pub(crate) aspect_ratio_preset: String,
     pub(crate) lock_aspect_ratio: bool,
     pub(crate) custom_ratio_w: u32,
@@ -182,7 +182,7 @@ impl OsuReplayStudioApp {
             selected_beatmap_md5: None,
             selected_library_score_ids: HashSet::new(),
             cover_cache: CoverArtCache::new(),
-            selected_tosu_widget: 0,
+            selected_tosu_widget: None,
             aspect_ratio_preset: if saved.aspect_ratio_preset.trim().is_empty() {
                 "16:9".to_string()
             } else {
@@ -481,7 +481,9 @@ impl OsuReplayStudioApp {
         if let Some(src) = source_override {
             self.config.client_mode = src.to_string();
             self.config.preferred_beatmap_source = src.to_string();
-            self.config.use_classic_scoring = src.eq_ignore_ascii_case("stable");
+            if self.config.scoring_version == "auto" {
+                self.config.use_classic_scoring = false;
+            }
         }
         let Some(exe) = self.renderer_exe.clone() else {
             return;
@@ -635,7 +637,9 @@ impl OsuReplayStudioApp {
         slot.replay_path = sc.replay_path.clone();
         slot.beatmap_path = None;
         slot.source = sc.source.clone();
-        slot.use_classic_scoring = sc.source.eq_ignore_ascii_case("stable");
+        if slot.scoring_version == "auto" {
+            slot.use_classic_scoring = false;
+        }
         slot.label = format!("{} ({} · {:.2}%)", sc.player_name, sc.grade, sc.accuracy);
         self.compare_settings.selected_slot_idx = target_idx;
         self.compare_settings.sync_legacy_mirrors();
@@ -795,6 +799,7 @@ impl OsuReplayStudioApp {
             c.use_skinned_results_v2 = slot.use_skinned_results_v2;
             c.use_classic_scoring = slot.use_classic_scoring;
             c.scoring_version = slot.scoring_version.clone();
+            c.score_display_mode = slot.score_display_mode.clone();
             c.master_volume = slot.master_volume;
             c.music_volume = slot.music_volume;
             c.keysound_volume = slot.keysound_volume;
@@ -975,8 +980,8 @@ impl OsuReplayStudioApp {
             cfg.output_path = out_path.to_string_lossy().to_string();
             cfg.client_mode = item_clone.source.clone();
             cfg.preferred_beatmap_source = item_clone.source.clone();
-            if cfg.scoring_version == "auto" && item_clone.source.eq_ignore_ascii_case("stable") {
-                cfg.use_classic_scoring = true;
+            if cfg.scoring_version == "auto" {
+                cfg.use_classic_scoring = false;
             }
             cfg.beatmap_path = None;
             cfg.preview_output_path = Some(worker_preview.to_string_lossy().to_string());
@@ -1108,6 +1113,10 @@ impl OsuReplayStudioApp {
                         if let Some(q_idx) = w.queue_index {
                             completed_queue_indices.push(q_idx);
                         }
+                        let final_frames = total_frames.max(1);
+                        self.render_frame = final_frames;
+                        self.render_est_total_frames = final_frames;
+                        self.render_phase = "completed".to_string();
                         self.last_completed_output = Some(output_path.clone());
                         self.render_status_text = format!(
                             "完成 ({total_frames} 帧, {duration_seconds:.1}s)"

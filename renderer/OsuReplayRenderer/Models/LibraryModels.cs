@@ -56,6 +56,9 @@ public sealed class TosuOverlayConfig
     [JsonPropertyName("dan_scale")]
     public double DanScale { get; set; } = 1.0;
 
+    [JsonPropertyName("dan_border_opacity")]
+    public double? DanBorderOpacity { get; set; }
+
     [JsonPropertyName("custom_dan_label")]
     public string? CustomDanLabel { get; set; }
 
@@ -102,6 +105,9 @@ public sealed class TosuOverlayConfig
     [JsonPropertyName("ur_scale")]
     public double UrScale { get; set; } = 1.0;
 
+    [JsonPropertyName("ur_border_opacity")]
+    public double? UrBorderOpacity { get; set; }
+
     // 3. Live PP & Judgement Counter
     [JsonPropertyName("show_pp_counter")]
     public bool ShowPpCounter { get; set; } = true;
@@ -130,6 +136,9 @@ public sealed class TosuOverlayConfig
     [JsonPropertyName("pp_scale")]
     public double PpScale { get; set; } = 1.0;
 
+    [JsonPropertyName("pp_border_opacity")]
+    public double? PpBorderOpacity { get; set; }
+
     // 4. Strain / Note-Density Graph
     [JsonPropertyName("show_strain_graph")]
     public bool ShowStrainGraph { get; set; } = true;
@@ -154,6 +163,9 @@ public sealed class TosuOverlayConfig
 
     [JsonPropertyName("strain_scale")]
     public double StrainScale { get; set; } = 1.0;
+
+    [JsonPropertyName("strain_border_opacity")]
+    public double? StrainBorderOpacity { get; set; }
 
     // 5. KPS / Input Rate Monitor
     [JsonPropertyName("show_kps_counter")]
@@ -180,6 +192,9 @@ public sealed class TosuOverlayConfig
     [JsonPropertyName("kps_scale")]
     public double KpsScale { get; set; } = 1.0;
 
+    [JsonPropertyName("kps_border_opacity")]
+    public double? KpsBorderOpacity { get; set; }
+
     // 6. Real-Time Live Dan Monitor
     [JsonPropertyName("show_live_dan")]
     public bool ShowLiveDan { get; set; } = true;
@@ -195,6 +210,9 @@ public sealed class TosuOverlayConfig
 
     [JsonPropertyName("live_dan_scale")]
     public double LiveDanScale { get; set; } = 1.0;
+
+    [JsonPropertyName("live_dan_border_opacity")]
+    public double? LiveDanBorderOpacity { get; set; }
 
     [JsonPropertyName("live_dan_window_seconds")]
     public double LiveDanWindowSeconds { get; set; } = 5.0;
@@ -223,6 +241,9 @@ public sealed class TosuOverlayConfig
 
     [JsonPropertyName("key_overlay_scale")]
     public double KeyOverlayScale { get; set; } = 1.0;
+
+    [JsonPropertyName("key_overlay_border_opacity")]
+    public double? KeyOverlayBorderOpacity { get; set; }
 }
 
 public sealed class CompareRenderConfig

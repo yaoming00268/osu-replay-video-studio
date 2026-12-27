@@ -8,21 +8,23 @@ use crate::ui::{
 };
 
 pub fn render_studio_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
-    let avail_w = ui.available_width();
-    let is_wide = avail_w >= 960.0;
-
     ScrollArea::vertical()
         .id_salt("studio_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let is_wide = avail_w >= 960.0;
             if is_wide {
-                let left_w = (avail_w * 0.56).max(460.0);
-                let right_w = (avail_w - left_w - 10.0).max(340.0);
+                let col_gap = 10.0_f32;
+                let left_w = ((avail_w - col_gap) * 0.56).clamp(440.0, (avail_w - col_gap - 340.0).max(440.0));
+                let right_w = (avail_w - left_w - col_gap).max(320.0);
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
                     ui.allocate_ui_with_layout(
                         egui::vec2(left_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(left_w);
                             render_input_and_skin_card(app, ui, pal);
                             ui.add_space(8.0);
                             render_gameplay_visual_card(app, ui, pal);
@@ -30,11 +32,11 @@ pub fn render_studio_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glass
                             render_audio_card(app, ui, pal);
                         },
                     );
-                    ui.add_space(10.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(right_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(right_w);
                             render_preview_and_action_card(app, ui, pal);
                             ui.add_space(8.0);
                             render_replay_summary_card(app, ui, pal);
@@ -60,7 +62,7 @@ pub fn render_studio_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glass
 }
 
 fn render_input_and_skin_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
-    widgets::glass_card(ui, pal, "回放、客户端模式与皮肤选择", pal.accent, |ui| {
+    widgets::glass_card(ui, pal, "回放、计分规则与皮肤选择", pal.accent, |ui| {
         // Replay picker
         ui.horizontal(|ui| {
             ui.label("回放 (.osr):");
@@ -114,9 +116,9 @@ fn render_input_and_skin_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &G
                 });
         });
 
-        ui.add_space(3.0);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("计分规则:")
+            ui.label(RichText::new("计分规则:").strong())
                 .on_hover_text("强制按所选版本重算 cb、面条(LN)、黄彩、Acc、分数与结算（不受原回放打在哪个客户端影响）");
             let sv_opts = [
                 ("auto", "跟随回放 (Auto)"),
@@ -124,14 +126,30 @@ fn render_input_and_skin_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &G
                 ("v2", "v2 (ScoreV2)"),
                 ("v3", "v3 (osu!lazer)"),
             ];
-            for (k, l) in sv_opts {
-                let selected = app.config.scoring_version == k;
-                if ui.selectable_label(selected, l).clicked() {
-                    app.config.scoring_version = k.to_string();
-                    app.config.use_classic_scoring = k == "v1";
-                }
+            if widgets::segmented_pill_group(ui, pal, &mut app.config.scoring_version, &sv_opts) {
+                app.config.use_classic_scoring = app.config.scoring_version == "v1";
             }
         });
+
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("计分显示:")
+                .on_hover_text("控制游戏内 HUD 分数显示制式（Mania ScoreV1 自动保持 100 万分直出以避免双重换算）");
+            let dm_opts = [
+                ("auto", "跟随规则"),
+                ("standardised", "标准化 (100万)"),
+                ("classic", "经典 (Classic)"),
+            ];
+            widgets::segmented_pill_group(ui, pal, &mut app.config.score_display_mode, &dm_opts);
+        });
+
+        let scoring_hint = match app.config.scoring_version.as_str() {
+            "v1" => "当前计分: ScoreV1 经典（Mania 合并面条不因提前松手断连 · 黄彩=300 · 100 万分 Bonus）",
+            "v2" => "当前计分: ScoreV2（精确面条尾判 · 100 万分标准权重）",
+            "v3" => "当前计分: osu!lazer (v3) 现代标准化判定与计分",
+            _ => "当前计分: 跟随回放原客户端与 Mod 自动判定",
+        };
+        ui.label(RichText::new(scoring_hint).size(11.0).color(pal.text_muted));
 
         ui.add_space(4.0);
 
@@ -140,8 +158,8 @@ fn render_input_and_skin_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &G
             ui.label("皮肤筛选:");
             ui.add(
                 egui::TextEdit::singleline(&mut app.skin_filter)
-                    .hint_text("输入皮肤名过滤 (支持 Lazer 与 Stable 皮肤)")
-                    .desired_width(180.0),
+                    .hint_text("输入皮肤名过滤 (Lazer / Stable)")
+                    .desired_width((ui.available_width() - 230.0).clamp(160.0, 320.0)),
             );
             if ui.small_button(".osk").clicked() {
                 if let Some(p) = rfd::FileDialog::new()
@@ -304,15 +322,11 @@ fn render_gameplay_visual_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &
         if app.config.show_results_screen {
             ui.horizontal_wrapped(|ui| {
                 ui.label("结算界面风格:");
-                ui.selectable_value(
+                widgets::segmented_pill_group(
+                    ui,
+                    pal,
                     &mut app.config.results_screen_style,
-                    "lazer".to_string(),
-                    "osu!lazer 结算",
-                );
-                ui.selectable_value(
-                    &mut app.config.results_screen_style,
-                    "stable".to_string(),
-                    "osu!stable 结算",
+                    &[("lazer", "osu!lazer 结算"), ("stable", "osu!stable 结算")],
                 );
                 if app.config.results_screen_style != "stable" {
                     ui.checkbox(&mut app.config.use_skinned_results_v2, "皮肤化结算 V2");
@@ -425,9 +439,10 @@ fn render_preview_and_action_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal
             );
         } else {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(prev_w, prev_h), egui::Sense::hover());
+            let stroke_rect = rect.shrink(0.5);
             let p = ui.painter();
-            p.rect_filled(rect, egui::Rounding::same(8.0), pal.glass_input);
-            p.rect_stroke(rect, egui::Rounding::same(8.0), egui::Stroke::new(1.0_f32, pal.border_glass));
+            p.rect_filled(stroke_rect, egui::Rounding::same(8.0), pal.glass_input);
+            p.rect_stroke(stroke_rect, egui::Rounding::same(8.0), egui::Stroke::new(1.0_f32, pal.border_glass));
             p.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -438,7 +453,13 @@ fn render_preview_and_action_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal
         }
 
         ui.add_space(8.0);
-        let frac = (app.render_frame as f32 / app.render_est_total_frames.max(1) as f32).clamp(0.0, 1.0);
+        let frac = if app.is_rendering {
+            (app.render_frame as f32 / app.render_est_total_frames.max(1) as f32).clamp(0.0, 1.0)
+        } else if app.render_phase == "completed" {
+            1.0
+        } else {
+            0.0
+        };
         let bar_text = if app.is_rendering {
             format!(
                 "{} · {:.1}% · {:.1} fps · ETA {:.0}s",
@@ -569,7 +590,7 @@ fn render_output_and_speed_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: 
             ui.label("文件名:");
             ui.add(
                 egui::TextEdit::singleline(&mut app.custom_output_filename)
-                    .desired_width((ui.available_width() - 120.0).max(120.0)),
+                    .desired_width((ui.available_width() - 82.0).max(160.0)),
             );
             egui::ComboBox::from_id_salt("studio_ext")
                 .selected_text(format!(".{}", app.output_ext))
@@ -582,9 +603,12 @@ fn render_output_and_speed_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: 
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("速度档位:");
-            for (k, lbl) in [("turbo", "急速 Turbo"), ("balanced", "均衡"), ("low", "低占用")] {
-                ui.selectable_value(&mut app.config.render_speed_mode, k.to_string(), lbl);
-            }
+            widgets::segmented_pill_group(
+                ui,
+                pal,
+                &mut app.config.render_speed_mode,
+                &[("turbo", "急速 Turbo"), ("balanced", "均衡"), ("low", "低占用")],
+            );
         });
         ui.add_space(4.0);
         widgets::render_aspect_ratio_resolution_controls(

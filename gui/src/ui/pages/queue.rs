@@ -24,28 +24,57 @@ pub fn render_queue_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassP
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label("速度模式:");
-                    for (k, lbl) in [
-                        ("turbo", "⚡ 急速并行 (Turbo)"),
-                        ("balanced", "● 均衡单任务"),
-                        ("low", "🌙 低占用后台"),
-                    ] {
-                        ui.selectable_value(&mut app.config.render_speed_mode, k.to_string(), lbl);
+                    widgets::segmented_pill_group(
+                        ui,
+                        pal,
+                        &mut app.config.render_speed_mode,
+                        &[
+                            ("turbo", "⚡ 急速并行 (Turbo)"),
+                            ("balanced", "● 均衡单任务"),
+                            ("low", "🌙 低占用后台"),
+                        ],
+                    );
+                });
+
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("计分规则:");
+                    if widgets::segmented_pill_group(
+                        ui,
+                        pal,
+                        &mut app.config.scoring_version,
+                        &[
+                            ("auto", "跟随回放"),
+                            ("v1", "v1 (ScoreV1)"),
+                            ("v2", "v2 (ScoreV2)"),
+                            ("v3", "v3 (lazer)"),
+                        ],
+                    ) {
+                        app.config.use_classic_scoring = app.config.scoring_version == "v1";
                     }
+                    ui.label("计分显示:")
+                        .on_hover_text("控制游戏内 HUD 分数显示制式（Mania ScoreV1 自动保持 100 万分直出）");
+                    widgets::segmented_pill_group(
+                        ui,
+                        pal,
+                        &mut app.config.score_display_mode,
+                        &[
+                            ("auto", "跟随规则"),
+                            ("standardised", "标准化 (100万)"),
+                            ("classic", "经典 (Classic)"),
+                        ],
+                    );
                 });
 
                 if app.config.render_speed_mode == "turbo" {
                     ui.add_space(3.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label("加速后端:");
-                        ui.selectable_value(
+                        widgets::segmented_pill_group(
+                            ui,
+                            pal,
                             &mut app.config.turbo_backend,
-                            "gpu".to_string(),
-                            "GPU 硬件编码",
-                        );
-                        ui.selectable_value(
-                            &mut app.config.turbo_backend,
-                            "cpu_multi".to_string(),
-                            "CPU 全核多线程",
+                            &[("gpu", "GPU 硬件编码"), ("cpu_multi", "CPU 全核多线程")],
                         );
 
                         ui.separator();

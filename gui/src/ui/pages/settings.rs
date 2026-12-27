@@ -8,30 +8,32 @@ use crate::ui::{
 };
 
 pub fn render_settings_page(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &GlassPalette) {
-    let avail_w = ui.available_width();
-    let is_wide = avail_w >= 960.0;
-
     ScrollArea::vertical()
         .id_salt("settings_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let is_wide = avail_w >= 960.0;
             if is_wide {
-                let col_w = (avail_w - 10.0) * 0.5;
+                let col_gap = 10.0_f32;
+                let col_w = ((avail_w - col_gap) * 0.5).max(320.0);
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
                     ui.allocate_ui_with_layout(
                         egui::vec2(col_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(col_w);
                             render_ui_customization_card(app, ui, pal);
                             ui.add_space(8.0);
                             render_video_codec_card(app, ui, pal);
                         },
                     );
-                    ui.add_space(10.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(col_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            ui.set_max_width(col_w);
                             render_paths_card(app, ui, pal);
                         },
                     );

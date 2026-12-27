@@ -147,6 +147,10 @@ public sealed class RenderConfig
     [JsonPropertyName("scoring_version")]
     public string ScoringVersion { get; set; } = "auto";
 
+    // "auto" (follow scoring_version), "standardised" (1,000,000), "classic"
+    [JsonPropertyName("score_display_mode")]
+    public string ScoreDisplayMode { get; set; } = "auto";
+
     public string ResolveEffectiveScoringVersion() =>
         Engine.ScoringVersionHelper.Normalize(ScoringVersion, UseClassicScoring);
 

@@ -95,6 +95,7 @@ pub struct TosuOverlayConfig {
     pub dan_norm_y: f32,
     pub dan_opacity: f64,
     pub dan_scale: f64,
+    pub dan_border_opacity: Option<f64>,
     pub custom_dan_label: Option<String>,
     pub show_ln_dan: bool,
     pub always_show_ln_dan: bool,
@@ -111,6 +112,7 @@ pub struct TosuOverlayConfig {
     pub ur_norm_y: f32,
     pub ur_opacity: f64,
     pub ur_scale: f64,
+    pub ur_border_opacity: Option<f64>,
 
     pub show_pp_counter: bool,
     pub show_hit_counts: bool,
@@ -121,6 +123,7 @@ pub struct TosuOverlayConfig {
     pub pp_norm_y: f32,
     pub pp_opacity: f64,
     pub pp_scale: f64,
+    pub pp_border_opacity: Option<f64>,
 
     pub show_strain_graph: bool,
     pub strain_position: String,
@@ -130,6 +133,7 @@ pub struct TosuOverlayConfig {
     pub strain_norm_y: f32,
     pub strain_opacity: f64,
     pub strain_scale: f64,
+    pub strain_border_opacity: Option<f64>,
 
     pub show_kps_counter: bool,
     pub kps_position: String,
@@ -139,6 +143,7 @@ pub struct TosuOverlayConfig {
     pub kps_norm_y: f32,
     pub kps_opacity: f64,
     pub kps_scale: f64,
+    pub kps_border_opacity: Option<f64>,
 
     // 6. Real-Time Live Dan Monitor
     pub show_live_dan: bool,
@@ -146,6 +151,7 @@ pub struct TosuOverlayConfig {
     pub live_dan_norm_y: f32,
     pub live_dan_opacity: f64,
     pub live_dan_scale: f64,
+    pub live_dan_border_opacity: Option<f64>,
     pub live_dan_window_seconds: f64,
 
     // 7. User-Configurable Key Overlay Widget
@@ -157,6 +163,33 @@ pub struct TosuOverlayConfig {
     pub key_overlay_norm_y: f32,
     pub key_overlay_opacity: f64,
     pub key_overlay_scale: f64,
+    pub key_overlay_border_opacity: Option<f64>,
+}
+
+impl TosuOverlayConfig {
+    pub fn effective_border_opacity(&self, per_widget: Option<f64>) -> f64 {
+        per_widget.unwrap_or(self.border_opacity).clamp(0.0, 1.0)
+    }
+
+    pub fn has_any_border_override(&self) -> bool {
+        self.dan_border_opacity.is_some()
+            || self.ur_border_opacity.is_some()
+            || self.pp_border_opacity.is_some()
+            || self.strain_border_opacity.is_some()
+            || self.kps_border_opacity.is_some()
+            || self.live_dan_border_opacity.is_some()
+            || self.key_overlay_border_opacity.is_some()
+    }
+
+    pub fn clear_all_border_overrides(&mut self) {
+        self.dan_border_opacity = None;
+        self.ur_border_opacity = None;
+        self.pp_border_opacity = None;
+        self.strain_border_opacity = None;
+        self.kps_border_opacity = None;
+        self.live_dan_border_opacity = None;
+        self.key_overlay_border_opacity = None;
+    }
 }
 
 impl Default for TosuOverlayConfig {
@@ -180,6 +213,7 @@ impl Default for TosuOverlayConfig {
             dan_norm_y: 0.22,
             dan_opacity: 1.0,
             dan_scale: 1.0,
+            dan_border_opacity: None,
             custom_dan_label: None,
             show_ln_dan: true,
             always_show_ln_dan: false,
@@ -196,6 +230,7 @@ impl Default for TosuOverlayConfig {
             ur_norm_y: 0.94,
             ur_opacity: 1.0,
             ur_scale: 1.0,
+            ur_border_opacity: None,
 
             show_pp_counter: true,
             show_hit_counts: true,
@@ -206,6 +241,7 @@ impl Default for TosuOverlayConfig {
             pp_norm_y: 0.84,
             pp_opacity: 1.0,
             pp_scale: 1.0,
+            pp_border_opacity: None,
 
             show_strain_graph: true,
             strain_position: "BottomLeft".to_string(),
@@ -215,6 +251,7 @@ impl Default for TosuOverlayConfig {
             strain_norm_y: 0.87,
             strain_opacity: 1.0,
             strain_scale: 1.0,
+            strain_border_opacity: None,
 
             show_kps_counter: false,
             kps_position: "TopRight".to_string(),
@@ -224,12 +261,14 @@ impl Default for TosuOverlayConfig {
             kps_norm_y: 0.22,
             kps_opacity: 1.0,
             kps_scale: 1.0,
+            kps_border_opacity: None,
 
             show_live_dan: true,
             live_dan_norm_x: 0.11,
             live_dan_norm_y: 0.50,
             live_dan_opacity: 1.0,
             live_dan_scale: 1.0,
+            live_dan_border_opacity: None,
             live_dan_window_seconds: 5.0,
 
             show_key_overlay_widget: false,
@@ -240,6 +279,7 @@ impl Default for TosuOverlayConfig {
             key_overlay_norm_y: 0.52,
             key_overlay_opacity: 1.0,
             key_overlay_scale: 1.0,
+            key_overlay_border_opacity: None,
         }
     }
 }
@@ -257,6 +297,7 @@ pub struct RenderConfig {
     pub client_mode: String,
     pub use_classic_scoring: bool,
     pub scoring_version: String, // "auto", "v1", "v2", "v3"
+    pub score_display_mode: String, // "auto", "standardised", "classic"
     pub tosu_overlay: Option<TosuOverlayConfig>,
     pub comparison_label: Option<String>,
     pub output_path: String,
@@ -321,6 +362,7 @@ impl Default for RenderConfig {
             client_mode: "auto".to_string(),
             use_classic_scoring: false,
             scoring_version: "auto".to_string(),
+            score_display_mode: "auto".to_string(),
             tosu_overlay: Some(TosuOverlayConfig::default()),
             comparison_label: None,
             output_path: String::new(),
@@ -470,6 +512,7 @@ pub struct CompareSlotState {
     pub use_skinned_results_v2: bool,
     pub use_classic_scoring: bool,
     pub scoring_version: String,
+    pub score_display_mode: String,
     pub master_volume: f64,
     pub music_volume: f64,
     pub keysound_volume: f64,
@@ -504,6 +547,7 @@ impl Default for CompareSlotState {
             use_skinned_results_v2: true,
             use_classic_scoring: false,
             scoring_version: "auto".to_string(),
+            score_display_mode: "auto".to_string(),
             master_volume: 1.0,
             music_volume: 0.75,
             keysound_volume: 0.90,
@@ -1055,15 +1099,40 @@ mod tests {
         let legacy = r#"{"replay_path":"test.osr"}"#;
         let parsed: RenderConfig = serde_json::from_str(legacy).expect("parse legacy RenderConfig");
         assert_eq!(parsed.scoring_version, "auto");
+        assert_eq!(parsed.score_display_mode, "auto");
 
         let custom = RenderConfig {
             scoring_version: "v1".to_string(),
+            score_display_mode: "classic".to_string(),
             use_classic_scoring: true,
             ..Default::default()
         };
         let ser = serde_json::to_string(&custom).expect("serialize");
         let de: RenderConfig = serde_json::from_str(&ser).expect("deserialize");
         assert_eq!(de.scoring_version, "v1");
+        assert_eq!(de.score_display_mode, "classic");
         assert!(de.use_classic_scoring);
+    }
+
+    #[test]
+    fn test_tosu_per_widget_border_opacity_independent_override() {
+        let mut cfg = TosuOverlayConfig {
+            border_opacity: 0.0,
+            dan_border_opacity: None,
+            key_overlay_border_opacity: Some(0.75),
+            ..Default::default()
+        };
+        assert!((cfg.effective_border_opacity(cfg.dan_border_opacity) - 0.0).abs() < 1e-6);
+        assert!((cfg.effective_border_opacity(cfg.key_overlay_border_opacity) - 0.75).abs() < 1e-6);
+        assert!(cfg.has_any_border_override());
+
+        let ser = serde_json::to_string(&cfg).expect("serialize");
+        let de: TosuOverlayConfig = serde_json::from_str(&ser).expect("deserialize");
+        assert_eq!(de.dan_border_opacity, None);
+        assert_eq!(de.key_overlay_border_opacity, Some(0.75));
+
+        cfg.clear_all_border_overrides();
+        assert!(!cfg.has_any_border_override());
+        assert!((cfg.effective_border_opacity(cfg.key_overlay_border_opacity) - 0.0).abs() < 1e-6);
     }
 }
