@@ -76,10 +76,14 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
     private static readonly PropertyInfo? InternalChildrenProp =
         typeof(CompositeDrawable).GetProperty("InternalChildren", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
+    private static readonly FieldInfo? PlayfieldSkinLayerField =
+        typeof(HUDOverlay).GetField("PlayfieldSkinLayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
     private readonly bool showReplaySettings;
     private readonly ManualClock? deterministicClock;
     private readonly string effectiveScoringVersion;
     private readonly int rulesetId;
+    private readonly bool suppressLazerHud;
     private readonly Mod[]? originalMods;
     private readonly WorkingBeatmap? workingBeatmapForPp;
     private readonly Ruleset? rulesetForPp;
@@ -87,6 +91,11 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
     private ManiaV1ScoreTracker? maniaV1Tracker;
     private readonly List<PerformancePointsCounter> hudPpCounters = new();
     private readonly HashSet<PerformancePointsCounter> hookedHudPpCounters = new(ReferenceEqualityComparer.Instance);
+    private readonly List<Drawable> suppressedLazerHudDrawables = new();
+    private readonly HashSet<Drawable> suppressedLazerHudSet = new(ReferenceEqualityComparer.Instance);
+    private int lazerHudScanCooldownFrames;
+    private int lazerHudUpdateCount;
+    private bool loggedLazerHudSuppression;
     private bool syncingHudPp;
     private int hudScanCooldownFrames;
     private bool pushedResults;
@@ -113,6 +122,7 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
         this.deterministicClock = deterministicClock;
         this.effectiveScoringVersion = effectiveScoringVersion;
         this.rulesetId = rulesetId;
+        suppressLazerHud = ScoringVersionHelper.ShouldSuppressLazerHud(effectiveScoringVersion);
         this.originalMods = originalMods;
         workingBeatmapForPp = workingBeatmap;
         rulesetForPp = ruleset;
@@ -235,7 +245,138 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             ReplayOverlay.Alpha = 0;
         }
 
-        SyncHudPerformanceCounters();
+        if (!suppressLazerHud)
+            SyncHudPerformanceCounters();
+        else
+            SuppressLazerHudElements();
+    }
+
+    private void SuppressLazerHudElements()
+    {
+        if (!suppressLazerHud || HUDOverlay == null)
+            return;
+
+        lazerHudUpdateCount++;
+
+        if (HUDOverlay.ModDisplay != null)
+            TrackSuppressedHudDrawable(HUDOverlay.ModDisplay);
+        if (HUDOverlay.HoldToQuit != null)
+            TrackSuppressedHudDrawable(HUDOverlay.HoldToQuit);
+
+        if (lazerHudScanCooldownFrames <= 0)
+        {
+            // Scan frequently during early async skin loading, then back off to every 60 frames
+            lazerHudScanCooldownFrames = lazerHudUpdateCount <= 120 ? 10 : 60;
+            ScanAndSuppressLazerHud(HUDOverlay);
+
+            if (!loggedLazerHudSuppression && suppressedLazerHudDrawables.Count > 0 && lazerHudUpdateCount >= 12)
+            {
+                loggedLazerHudSuppression = true;
+                IpcReporter.Status(
+                    "hud",
+                    $"Suppressed {suppressedLazerHudDrawables.Count} osu!lazer-style HUD/leaderboard components for scoring_version={effectiveScoringVersion}");
+            }
+        }
+        else
+        {
+            lazerHudScanCooldownFrames--;
+        }
+
+        for (int i = 0; i < suppressedLazerHudDrawables.Count; i++)
+        {
+            var d = suppressedLazerHudDrawables[i];
+            if (d.Alpha != 0f)
+                d.Alpha = 0f;
+            if (d.AlwaysPresent)
+                d.AlwaysPresent = false;
+        }
+    }
+
+    private void TrackSuppressedHudDrawable(Drawable d)
+    {
+        if (suppressedLazerHudSet.Add(d))
+            suppressedLazerHudDrawables.Add(d);
+
+        d.Alpha = 0f;
+        d.AlwaysPresent = false;
+    }
+
+    private void ScanAndSuppressLazerHud(Drawable root)
+    {
+        if (HUDOverlay != null && ReferenceEquals(root, PlayfieldSkinLayerField?.GetValue(HUDOverlay)))
+            return;
+
+        if (root is FailingLayer)
+            return;
+
+        if (!ReferenceEquals(root, HUDOverlay))
+        {
+            if (suppressedLazerHudSet.Contains(root))
+                return;
+
+            if (IsLazerStyleHudElement(root))
+            {
+                TrackSuppressedHudDrawable(root);
+                return;
+            }
+        }
+
+        if (root is CompositeDrawable composite)
+        {
+            try
+            {
+                if (InternalChildrenProp?.GetValue(composite) is IReadOnlyList<Drawable> children)
+                {
+                    for (int i = 0; i < children.Count; i++)
+                        ScanAndSuppressLazerHud(children[i]);
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static bool IsLazerStyleHudElement(Drawable d)
+    {
+        var type = d.GetType();
+        string typeName = type.Name;
+
+        // Strictly preserve all legacy/osu!stable skin HUD components
+        if (typeName.StartsWith("Legacy", StringComparison.Ordinal))
+            return false;
+
+        // Explicitly suppress lazer leaderboard, mods, quit prompt, spectator list, PP & stats widgets
+        if (d is DrawableGameplayLeaderboard ||
+            d is ModDisplay ||
+            d is SkinnableModDisplay ||
+            d is HoldForMenuButton ||
+            d is SpectatorList ||
+            d is PerformancePointsCounter ||
+            d is UnstableRateCounter ||
+            d is BPMCounter ||
+            d is LongestComboCounter ||
+            d is MatchScoreDisplay ||
+            d is PlayerAvatar ||
+            d is PlayerFlag ||
+            d is PlayerTeamFlag ||
+            d is KeyCounterDisplay)
+        {
+            return true;
+        }
+
+        string ns = type.Namespace ?? string.Empty;
+        if (ns.StartsWith("osu.Game.Screens.Play.HUD", StringComparison.Ordinal))
+        {
+            if (typeName is "ClicksPerSecondCounter" or "JudgementCounterDisplay" or "ModFlowDisplay" or "ColourHitErrorMeter" or "BarHitErrorMeter")
+                return true;
+
+            if (typeName.StartsWith("Argon", StringComparison.Ordinal) ||
+                typeName.StartsWith("Default", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void SyncHudPerformanceCounters()
@@ -331,7 +472,10 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             ReplayOverlay.Alpha = 0;
         }
 
-        SyncHudPerformanceCounters();
+        if (!suppressLazerHud)
+            SyncHudPerformanceCounters();
+        else
+            SuppressLazerHudElements();
     }
 
     public ScoreInfo BuildSimulatedScoreInfo(ScoreInfo fallback)
@@ -403,6 +547,8 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
             nativePpTracker = null;
             hudPpCounters.Clear();
             hookedHudPpCounters.Clear();
+            suppressedLazerHudDrawables.Clear();
+            suppressedLazerHudSet.Clear();
         }
         base.Dispose(isDisposing);
     }
@@ -616,6 +762,8 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             config.ShowHud ? HUDVisibilityMode.Always : HUDVisibilityMode.Never);
 
         effectiveScoringVersion = config.ResolveEffectiveScoringVersion();
+        bool suppressLazerHud = ScoringVersionHelper.ShouldSuppressLazerHud(effectiveScoringVersion);
+        LocalConfig.SetValue(OsuSetting.GameplayLeaderboard, !suppressLazerHud && config.ShowLeaderboard);
         try
         {
             LocalConfig.SetValue(
@@ -743,8 +891,10 @@ public sealed partial class ReplayRenderGame : OsuGameBase
 
         Mod[] activeModsForRender = decodedScore.ScoreInfo.Mods ?? rawMods;
 
+        bool suppressLazerHud = ScoringVersionHelper.ShouldSuppressLazerHud(effectiveScoringVersion);
         try
         {
+            LocalConfig.SetValue(OsuSetting.GameplayLeaderboard, !suppressLazerHud && config.ShowLeaderboard);
             LocalConfig.SetValue(
                 OsuSetting.ScoreDisplayMode,
                 ScoringVersionHelper.ResolveDisplayScoringMode(effectiveScoringVersion, rulesetId, config.ScoreDisplayMode));
@@ -755,7 +905,10 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         SelectedMods.Value = decodedScore.ScoreInfo.Mods;
         Beatmap.Value = workingBeatmap;
 
-        PopulateLocalLeaderboardAndAvatars(rulesetInfo, workingBeatmap.BeatmapInfo, decodedScore.ScoreInfo);
+        if (!suppressLazerHud)
+            PopulateLocalLeaderboardAndAvatars(rulesetInfo, workingBeatmap.BeatmapInfo, decodedScore.ScoreInfo);
+        else
+            IpcReporter.Status("hud", $"Skipping lazer leaderboard population for scoring_version={effectiveScoringVersion}");
 
         int keyCount = rulesetId == 3
             ? Math.Clamp((int)Math.Round(workingBeatmap.BeatmapInfo.Difficulty.CircleSize), 1, 18)
@@ -954,7 +1107,7 @@ public sealed partial class ReplayRenderGame : OsuGameBase
             AllowUserInteraction = false,
             AllowSkipping = config.AutoSkipIntro,
             AutomaticallySkipIntro = config.AutoSkipIntro,
-            ShowLeaderboard = config.ShowLeaderboard,
+            ShowLeaderboard = !ScoringVersionHelper.ShouldSuppressLazerHud(effectiveScoringVersion) && config.ShowLeaderboard,
             ShowResults = config.ShowResultsScreen
         };
 

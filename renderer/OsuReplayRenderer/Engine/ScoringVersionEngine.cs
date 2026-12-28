@@ -85,6 +85,14 @@ public static class ScoringVersionHelper
 
         return ScoringMode.Standardised;
     }
+
+    /// <summary>
+    /// Returns true when osu!lazer-style HUD widgets and leaderboard should be suppressed
+    /// in favor of authentic legacy/osu!stable skin HUD components (v1 / v2 scoring).
+    /// </summary>
+    public static bool ShouldSuppressLazerHud(string? effectiveVersion) =>
+        string.Equals(effectiveVersion, "v1", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(effectiveVersion, "v2", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
