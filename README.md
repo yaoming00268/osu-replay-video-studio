@@ -1,58 +1,85 @@
+<div align="center">
+
 # osu! Replay Video Studio
 
-**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 [![Release](https://img.shields.io/github/v/release/yaoming00268/osu-replay-video-studio?style=flat-square&color=ff66ab)](https://github.com/yaoming00268/osu-replay-video-studio/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4cd6ff?style=flat-square)](https://github.com/yaoming00268/osu-replay-video-studio)
 [![License](https://img.shields.io/github/license/yaoming00268/osu-replay-video-studio?style=flat-square)](LICENSE)
 
-A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
+Render **osu! replays (`.osr`) directly into crisp, zero-jitter videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector GUI (`eframe`/`egui`)**.
 
-## Key Features (v2.1.8)
+[What's New in v2.1.8](#whats-new-in-v218) · [Encoding Guide](#encoding-backend--120fps-smoothness-guide) · [Core Features](#core-features) · [Quick Start](#quick-start-portable-release) · [Build from Source](#building-from-source)
+
+</div>
+
+---
+
+## What's New in v2.1.8
+
+| Area | Improvement |
+| --- | --- |
+| **120fps High-FPS Stability** | Enforces strict CFR (`-fps_mode cfr`), `BT.709` color metadata, resolution×fps-scaled VBV bitrate caps (`-maxrate`/`-bufsize`), and automatic `-bf 0` at `>= 90fps` (`has_b_frames=0`, `PTS == DTS`) to eliminate hardware decoder DPB micro-stutter. |
+| **CPU / GPU Backend Control** | Added explicit **CPU Multi-Core (`libx264`/`libx265`)** vs **GPU Hardware (`NVENC`/`QSV`/`AMF`)** selectors in both **Studio** and **Settings**, with **CPU Multi-Core** set as the new default for smoother 120fps playback and smaller files. |
+| **Pipeline & Sync Hardening** | Expanded Turbo async pipe buffer from `4` to `16` frames, moved preview thumbnail saving off-thread across all speed modes, increased background video sync wait to `500ms` (`1500ms` while buffering), and added `jitterSpikes` telemetry. |
+| **Frame-Exact Compare Sync** | Multi-screen comparison now snaps per-slot trim offsets to exact integer frame boundaries (`trim=start_frame=...`, unified `fps`) with high-FPS stability flags. |
+| **Isolated C# Build** | Added `<GitRepositoryConfigurationScope>local</GitRepositoryConfigurationScope>` so MSBuild builds cleanly without reading user-profile `.gitconfig`. |
+
+---
+
+## Encoding Backend & 120fps Smoothness Guide
+
+| Backend | Encoders | 120fps Playback & File Size | GPU Contention | Best For |
+| --- | --- | --- | --- | --- |
+| **CPU Multi-Core** *(Default)* | `libx264` / `libx265` | Ultra-smooth CFR rate control, compact files (~70 MB for 100s @ 1080p120 CRF 18) | None (OpenGL renders on GPU while CPU encodes) | **1080p120 / 60fps daily exports**, sharing, Bilibili / YouTube uploads |
+| **GPU Hardware** *(Optional)* | `h264_nvenc` / `hevc_nvenc` / `QSV` / `AMF` | Faster raw encode throughput, larger VBR files; auto-falls back to CPU if unavailable | Shares GPU with OpenGL off-screen rendering | Quick local drafts or high-resolution (`1440p` / `4K`) batch runs |
+
+> [!TIP]
+> **Recommended 120fps Preset**: `1920×1080` · `120 fps` · Speed Mode **Turbo** · Backend **CPU Multi-Core** · `libx264` · `CRF 18`. Automatically applies `-bf 0`, `-fps_mode cfr`, `-g 240`, and `BT.709` color tags.
+
+---
+
+## Core Features
 
 ### 1. Direct osu!lazer Engine & Dual Client Support
 - **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
-- **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`) & Display Mode**: Prominent framed segmented pills for both **Scoring Ruleset (`Auto` / `v1` / `v2` / `v3`)** and **Score Display Mode (`Auto` / `Standardised 1M` / `Classic`)** across **Studio**, **Queue**, and **Compare** (per-slot) force any replay (regardless of which client it was set on) to re-judge and render under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including exact live-beatmap osu!mania v1 combined LN (long note) judgements (no double-counting overflow to `1,000,000`), `DT`/`HT`/custom-rate `SpeedMultiplier`-scaled hit windows, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen. Under `v1` / `v2` scoring, osu!lazer-style gameplay leaderboard and HUD components are automatically suppressed (keeping authentic `Legacy*` skin HUD components and leaving `v3` / `Auto` unchanged). Switching beatmap/client source never overrides your chosen scoring version.
-- **Native osu!lazer Live PP Engine (Unmodified During Forced Scoring)**: Ports `PerformancePointsCounter` (`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP) for exact real-time PP, accuracy, and judgement tracking across all 4 modes. When forced scoring (`v1` / `v2` / `v3`) is enabled, `NativeUnmodifiedPpTracker` tracks the replay's original mods and original hit windows independently so gameplay HUD PP, Tosu Live PP, and `SoloResultsScreenV2` PP breakdown remain completely unchanged.
-- **Deterministic Zero-Jitter Clock & High-FPS Video Stability**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter) with partial-bind warnings and `jitterSpikes` telemetry; enforces CFR (`-fps_mode cfr`), BT.709 color tags, capped VBR/CRF bitrate spikes (`-maxrate`/`-bufsize`), and zero B-frame reordering (`-bf 0`) at `>= 90fps` (e.g. `1080p120`) for strictly monotonic playback (`PTS == DTS`). Background video sync waits up to `500ms` (`1500ms` when buffering) with sub-frame tolerance, preview thumbnails save asynchronously across all speed modes, and Turbo mode uses a 16-frame encoder pipe buffer.
-- **Explicit GPU / CPU Encoding Backend Control**: Choose **CPU Multi-Core (`libx264`/`libx265`, new default)** or **GPU Hardware (`NVENC`/`QSV`/`AMF`)** directly from both **Studio** and **Settings**, with automatic fallback notices when a hardware encoder is unavailable.
-- **Silent Off-Screen Rendering**: Renders completely in the background with zero popup windows and muted live speakers.
+- **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`) & Display Mode**: Framed segmented pills for **Scoring Ruleset (`Auto` / `v1` / `v2` / `v3`)** and **Score Display Mode (`Auto` / `Standardised 1M` / `Classic`)** across **Studio**, **Queue**, and **Compare** (per-slot). Re-judges any replay under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including exact live-beatmap osu!mania v1 combined LN judgements (no double-counting overflow to `1,000,000`), `DT`/`HT`/custom-rate `SpeedMultiplier`-scaled hit windows, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen. Under `v1` / `v2`, osu!lazer-style leaderboard and HUD components are suppressed (keeping `Legacy*` skin HUD intact).
+- **Native osu!lazer Live PP Engine (Unmodified During Forced Scoring)**: Ports `PerformancePointsCounter` (`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP) across all 4 modes. Under forced scoring, `NativeUnmodifiedPpTracker` preserves original replay PP across gameplay HUD, Tosu Live PP, and `SoloResultsScreenV2`.
+- **Deterministic Zero-Jitter Clock & Silent Off-Screen Rendering**: Lockstep `ManualClock` (`0.000 ms` frame jitter) with partial-bind warnings, zero popup windows, and muted live speakers.
 - **24-bit Lossless Audio & Keysound Mixing**: Offline deterministic `ManagedBass` + `BassFx` mixdown supporting DT/HT/NC speed mods, independent master/music/keysound volumes, audio offset, and **Original Stream Copy / 24-bit FLAC / PCM / ALAC / AAC 320k–192k** (auto-clamped to Opus 256k for WebM).
 
 ### 2. osu!lazer-Style 3-Level Beatmap Library with Cover Art
-- **Separated `osu!lazer` & `osu!stable` Libraries**: Reads both `osu!lazer` (`client.realm` read-only snapshot + `files/`) and `osu!stable` (`osu!.db`, `scores.db`, `collection.db`, `Data/r/*.osr`, `Songs/`, `Skins/`) without locking your running game.
-- **Aspect-Adaptive Cover Art Thumbnails**: Background worker decodes both extensionless `osu!lazer` hashed covers and `osu!stable` `.osu` `[Events]` backgrounds (JPG/PNG/WebP/BMP) with true CSS `object-fit: cover` UV cropping, rounded-corner clipping (zero square corners poking out), and an LRU GPU texture cache.
-- **3-Level Hierarchy**: Clean osu!lazer-style navigation across **BeatmapSet List (with cover art & star spectrum strip) → Difficulty List (with hero banner & stat cards) → Local Scores List** (plus an All Scores view).
-- **Official osu! Search & Filter Syntax**: Supports `star>`, `ar>=`, `cs`, `od`, `hp`, `bpm`, `keys`, `length`, `status=`, `rank=`, `mod=`, `acc>=`, `pp`, `combo`, `miss`, `player=`, exclusions (`-7k`), quoted phrases, collections, sorting, single-click export, and multi-select batch queueing.
-- **Parameterized Mod Display**: Shows exact mod parameters across score lists, replay summary, overlays, and results screens (e.g., `DT(1.2x)`, `NC(1.35x)`, `HT(0.85x)`, `DA(AR9.5/OD9)`, `WU(1.0->1.5x)`, `RD(#1234)`). Search supports both base acronyms (`mod=dt`) and parameterized rates (`mod=1.2x`).
-- **Dual Results Screen Style**: Uses osu!lazer's authentic built-in results screens for both styles — **osu!lazer Results** switches to the built-in `ArgonSkin` (or classic `SoloResultsScreen` when V2 is off) so legacy `.osk` skins never hijack it, while **osu!stable Results** keeps your legacy `.osk` skin active (`DefaultLegacySkin` if using a modern default skin) and renders osu!lazer's native `LegacyRankingPanel`.
+- **Separated `osu!lazer` & `osu!stable` Libraries**: Read-only access to `osu!lazer` (`client.realm` + `files/`) and `osu!stable` (`osu!.db`, `scores.db`, `collection.db`, `Data/r/*.osr`, `Songs/`, `Skins/`) without locking your running game.
+- **Aspect-Adaptive Cover Art Thumbnails**: Background decoding of extensionless `osu!lazer` hashed covers and `osu!stable` `.osu` `[Events]` backgrounds (JPG/PNG/WebP/BMP) with true `object-fit: cover` UV cropping, rounded-corner clipping, and an LRU GPU texture cache.
+- **3-Level Navigation & Official Search Syntax**: Browse **BeatmapSet List → Difficulty List → Local Scores List** (plus All Scores). Supports `star>`, `ar>=`, `cs`, `od`, `hp`, `bpm`, `keys`, `length`, `status=`, `rank=`, `mod=`, `acc>=`, `pp`, `combo`, `miss`, `player=`, exclusions (`-7k`), quoted phrases, collections, sorting, single-click export, and multi-select batch queueing.
+- **Parameterized Mods & Dual Native Results Styles**: Displays exact mod parameters (`DT(1.2x)`, `NC(1.35x)`, `HT(0.85x)`, `DA(AR9.5/OD9)`, `WU(1.0->1.5x)`, `RD(#1234)`) and uses authentic built-in `ArgonSkin` (`SoloResultsScreenV2` / `SoloResultsScreen`) or `LegacyRankingPanel` for osu!lazer / osu!stable results styles.
 
 ### 3. Arbitrary Video Aspect Ratios
-- **Any Even Resolution (`360×360` to `3840×3840`)**: Not limited to `16:9` — easily render `9:16` vertical (Shorts/TikTok/Bilibili), `4:3`, `1:1` square, `21:9` ultrawide, `16:10`, `3:2`, or custom `W×H`.
-- **Short-Edge Quality Tiers & Swap Controls**: Pick `480p` / `720p` / `1080p` / `1440p` / `4K` calculated along the short edge, toggle aspect lock, or swap `W↔H` in one click.
-- **Windows Clamp Protection**: Built-in Win32 `SWP_NOSENDCHANGING` guard + exact-aspect fallback ensures vertical/tall outputs never stretch on smaller monitors.
+- **Any Even Resolution (`360×360` to `3840×3840`)**: Supports `16:9`, `9:16` vertical (Shorts/TikTok/Bilibili), `4:3`, `1:1`, `21:9`, `16:10`, `3:2`, or custom `W×H`.
+- **Short-Edge Quality Tiers & Windows Clamp Protection**: Pick `480p` / `720p` / `1080p` / `1440p` / `4K` along the short edge, swap `W↔H` in one click, and rely on Win32 `SWP_NOSENDCHANGING` protection so vertical videos never stretch on 1080p monitors.
 
 ### 4. Up to 8-Slot Multi-Screen Comparison
-- **2–8 Completely Independent Slots**: Every slot has its own replay, client source, skin (`.osk` / folder / installed), corner label, Classic scoring toggle, background dim/blur, storyboard/video toggle, mania scroll speed & direction, HUD/results settings, audio volumes/offset, and independent Tosu overlay toggle/theme override.
-- **10 Flexible Layouts**: `auto_grid`, `horizontal_strip` (`1×N`), `vertical_strip` (`N×1`), `grid_2x2`, `grid_3x2`, `grid_4x2`, `grid_2x4`, `featured_left`, `featured_top`, and `pip_bottom_right`.
-- **Frame-Accurate Sync & Adaptive Parallelism**: Snaps per-slot trim offsets to exact integer frame boundaries (`trim=start_frame=...`, unified `fps`) via FFmpeg `-/filter_complex` scripts with high-FPS stability flags, scales concurrency automatically to available RAM/CPU, and offers per-slot, mixed, or stereo-split audio routing.
+- **2–8 Completely Independent Slots**: Per-slot replay, client source, skin (`.osk` / folder / installed), corner label, scoring ruleset, background dim/blur, storyboard/video toggle, mania scroll speed & direction, HUD/results settings, audio volumes/offset, and Tosu overlay override.
+- **10 Flexible Layouts**: `auto_grid`, `horizontal_strip` (`1×N`), `vertical_strip` (`N×1`), `grid_2x2`, `grid_3x2`, `grid_4x2`, `grid_2x4`, `featured_left`, `featured_top`, and `pip_bottom_right`, with adaptive concurrency and per-slot / mixed / stereo-split audio routing.
 
-### 5. Draggable, Aspect-Adaptive, Community-Grade Tosu Overlays
+### 5. Draggable, Aspect-Adaptive Tosu Overlays
 - **7 Community-Inspired Themes**: `Argon Lazer` (default), `Acrylic Pill`, `Tosu Minimal`, `Stream Dock`, `Sakura Glass`, `Neon Cyber`, and `Clean Light`.
 - **7 Real-Time Telemetry Widgets**:
-  - **Dan & Difficulty Badge** (SunnyXxy Star-Rating-Rebirth + `osumania_map_analyser` RC & LN Dan, 5-tier intra-dan degrees `low`..`high`, RC/LN pattern clustering with BPM/share/SV/Vibro, parameterized mods, 4D stats, peak NPS)
-  - **Real-Time Live Dan Monitor** (sliding Gaussian 90th-percentile windowed RC/LN Dan & difficulty progression with degree bar and live sparkline playhead)
-  - **UR & Hit Error Bar** (live UR/cvUR, signed mean offset, color-coded pill timing windows & alpha-faded ticks)
-  - **Live PP & Hit Counter** (timed `DifficultyCalculator` live PP, FC PP, color-coded MAX/300/200/100/50/Miss buckets)
-  - **Strain / Density Graph** (bright played bars vs dimmed unplayed bars with playhead)
-  - **KPS Monitor** (tabular live KPS, peak KPS, total hits, live activity bar)
-  - **User-Configurable Key Overlay** (custom key labels & presets for 4K/7K/Std/Taiko, scrolling waterfall press trails, per-key hit counts, and Live/Peak/Avg KPS + total presses)
-- **Interactive Drag-and-Drop Canvas**: Drag widgets directly on a ratio-matched preview canvas (with magnetic snap guides; hold `Shift` for free placement; L-corner drag brackets instead of solid selection boxes so deselected or `0%`-border widgets never show stray rectangles), toggle any individual widget via the quick visibility chip bar (`Show All` / `Hide All`), pick from **4 built-in osu!lazer font families** (`Torus`, `Torus Alternate`, `Inter`, `Venera`), apply one-click layout presets (`Balanced`, `9:16 Vertical`, `Mania Symmetric`, `Bottom Dock`), and tune **overall opacity, card background opacity (`0%` transparent), global and per-widget independent border opacity (`0%–100%` or Follow Global — native alpha-independent rounded borders even at `0%` card background, plus crisp 4-edge `0px` square borders), corner radius, global scale, per-widget scale (`0.50x–2.00x`), and per-widget opacity**. Normalized viewport coordinates keep layouts intact across any aspect ratio.
+  - **Dan & Difficulty Badge** (SunnyXxy Star-Rating-Rebirth + `osumania_map_analyser` RC & LN Dan, 5-tier intra-dan degrees `low`..`high`, pattern clustering with BPM/share/SV/Vibro)
+  - **Real-Time Live Dan Monitor** (Gaussian 90th-percentile windowed RC/LN Dan progression & live sparkline)
+  - **UR & Hit Error Bar** (live UR/cvUR, signed mean offset, color-coded timing windows)
+  - **Live PP & Hit Counter** (timed `DifficultyCalculator` live PP, FC PP, color-coded MAX/300/200/100/50/Miss)
+  - **Strain / Density Graph** & **KPS Monitor**
+  - **User-Configurable Key Overlay** (4K/7K/Std/Taiko presets, scrolling waterfall press trails, per-key counts, Live/Peak/Avg KPS)
+- **Interactive Drag-and-Drop Canvas**: Ratio-matched preview with magnetic snap guides (`Shift` for free placement), L-corner drag brackets, quick visibility chip bar (`Show All` / `Hide All`), **4 built-in osu!lazer fonts** (`Torus`, `Torus Alternate`, `Inter`, `Venera`), one-click layout presets, and independent controls for overall opacity, card background opacity (`0%` transparent), global & per-widget border opacity (`0%–100%` or Follow Global), corner radius, and per-widget scale (`0.50x–2.00x`).
 
 ### 6. Modern Glassmorphic Rust Vector GUI
 - **6-Page Navigation**: `Library`, `Studio`, `Compare`, `Plugins`, `Queue`, and `Settings`.
-- **4 Frosted Glass Themes**: `Obsidian Glass`, `Sakura Frosted`, `Arctic Aurora`, and `Light Frosted` (WCAG AA badges), plus custom accent color, glass opacity, corner radius, UI scale, unclipped `ScrollArea`-safe vector progress bars and preview frames, and responsive sidebar auto-collapse on narrow windows.
-- **Adaptive Speed Modes, Auto-Clearing Queue & Persistence**: Choose **Turbo** (GPU `NVENC`/`QSV`/`AMF` or CPU multi-core + hardware-adaptive concurrent batching), **Balanced**, or **Low** (`BelowNormal`, minimal footprint). Completed batch queue items are automatically removed (keeping active worker indices synchronized) and excluded from saved state. All settings persist automatically to `%APPDATA%\OsuReplayStudio\settings.json`.
+- **4 Frosted Glass Themes**: `Obsidian Glass`, `Sakura Frosted`, `Arctic Aurora`, and `Light Frosted` (WCAG AA), plus custom accent color, glass opacity, corner radius, UI scale, and responsive sidebar auto-collapse.
+- **Adaptive Speed Modes & Auto-Clearing Queue**: **Turbo**, **Balanced**, and **Low** (`BelowNormal`) modes; completed batch items are automatically removed and excluded from saved state. All settings persist to `%APPDATA%\OsuReplayStudio\settings.json`.
+
+---
 
 ## Requirements
 
@@ -67,7 +94,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 1. Download `OsuReplayStudio-v2.1.8-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
-4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.
+4. Pick scores from the 3-level **Library** (`osu!lazer` / `osu!stable`), send to **Queue** or **Compare** (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files directly onto the window.
 
 ## Building from Source
 
