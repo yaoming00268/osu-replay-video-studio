@@ -27,6 +27,7 @@ dist/
 online.db
 settings.json
 avatar_cache/
+.lazer-refs/
 
 # IDE & OS
 .vs/

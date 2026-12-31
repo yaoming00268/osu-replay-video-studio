@@ -99,6 +99,7 @@ public sealed class RenderGameHost : DesktopGameHost
     private double? prevGameplayClockTimeMs;
     private double maxGameplayDeltaErrorMs;
     private int measuredGameplayFrames;
+    private int jitterSpikeFrames;
 
     public int RenderedFrames => renderedFrames;
     public double VideoTimeMs => videoTimeMs;
@@ -106,6 +107,7 @@ public sealed class RenderGameHost : DesktopGameHost
     public ManualClock DeterministicClock => manualClock;
     public double MaxGameplayFrameJitterMs => maxGameplayDeltaErrorMs;
     public int MeasuredGameplayFrames => measuredGameplayFrames;
+    public int JitterSpikeFrames => jitterSpikeFrames;
 
     public RenderGameHost(
         RenderConfig config,
@@ -308,7 +310,7 @@ public sealed class RenderGameHost : DesktopGameHost
             // so the freshly decoded video frame uploads cleanly prior to DrawFrame().
             if (s == steps - 1 && renderGame.Phase == RenderLifecyclePhase.Playing)
             {
-                renderGame.SyncBackgroundVideos();
+                renderGame.SyncBackgroundVideos(500, frameDurationMs);
             }
 
             base.UpdateFrame();
@@ -350,6 +352,8 @@ public sealed class RenderGameHost : DesktopGameHost
                     double err = Math.Abs(delta - expected);
                     if (err > maxGameplayDeltaErrorMs)
                         maxGameplayDeltaErrorMs = err;
+                    if (err > 1.0)
+                        jitterSpikeFrames++;
                     measuredGameplayFrames++;
                 }
             }
@@ -428,50 +432,35 @@ public sealed class RenderGameHost : DesktopGameHost
             effectivePreviewInterval > 0 &&
             (frameNumber == 1 || frameNumber % effectivePreviewInterval == 0))
         {
-            if (isTurboMode)
+            // Always save preview thumbnails asynchronously across all speed modes to prevent
+            // periodic synchronous JPEG encode / disk I/O stalls on the render thread.
+            if (Interlocked.CompareExchange(ref previewSaving, 1, 0) == 0)
             {
-                if (Interlocked.CompareExchange(ref previewSaving, 1, 0) == 0)
+                string previewPath = config.PreviewOutputPath;
+                var cloneImg = img.Clone();
+                Task.Run(() =>
                 {
-                    string previewPath = config.PreviewOutputPath;
-                    var cloneImg = img.Clone();
-                    Task.Run(() =>
+                    try
                     {
-                        try
-                        {
-                            string? previewDir = Path.GetDirectoryName(previewPath);
-                            if (!string.IsNullOrEmpty(previewDir))
-                                Directory.CreateDirectory(previewDir);
+                        string? previewDir = Path.GetDirectoryName(previewPath);
+                        if (!string.IsNullOrEmpty(previewDir))
+                            Directory.CreateDirectory(previewDir);
 
-                            string tmpPreview = previewPath + ".tmp.jpg";
-                            cloneImg.Mutate(x => x.Resize(Math.Min(640, cloneImg.Width), 0));
-                            cloneImg.SaveAsJpeg(tmpPreview);
-                            File.Move(tmpPreview, previewPath, overwrite: true);
-                        }
-                        catch { }
-                        finally
-                        {
-                            cloneImg.Dispose();
-                            Interlocked.Exchange(ref previewSaving, 0);
-                        }
-                    });
-                    return true;
-                }
-                return false;
-            }
-
-            try
-            {
-                string? previewDir = Path.GetDirectoryName(config.PreviewOutputPath);
-                if (!string.IsNullOrEmpty(previewDir))
-                    Directory.CreateDirectory(previewDir);
-
-                string tmpPreview = config.PreviewOutputPath + ".tmp.jpg";
-                using var preview = img.Clone(x => x.Resize(Math.Min(640, img.Width), 0));
-                preview.SaveAsJpeg(tmpPreview);
-                File.Move(tmpPreview, config.PreviewOutputPath, overwrite: true);
+                        string tmpPreview = previewPath + ".tmp.jpg";
+                        cloneImg.Mutate(x => x.Resize(Math.Min(640, cloneImg.Width), 0));
+                        cloneImg.SaveAsJpeg(tmpPreview);
+                        File.Move(tmpPreview, previewPath, overwrite: true);
+                    }
+                    catch { }
+                    finally
+                    {
+                        cloneImg.Dispose();
+                        Interlocked.Exchange(ref previewSaving, 0);
+                    }
+                });
                 return true;
             }
-            catch { }
+            return false;
         }
 
         return false;

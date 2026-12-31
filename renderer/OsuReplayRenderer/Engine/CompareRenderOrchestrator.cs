@@ -486,7 +486,11 @@ public static class CompareRenderOrchestrator
 
         int n = results.Length;
         double minStartMs = results.Min(r => r.GameplayStartVideoMs);
-        double[] trimSecs = results.Select(r => Math.Max(0.0, (r.GameplayStartVideoMs - minStartMs) / 1000.0)).ToArray();
+        // Snap per-slot trim offsets to exact integer frame boundaries so overlay never duplicates/drops frames.
+        int[] trimFrames = results
+            .Select(r => Math.Max(0, (int)Math.Round(((r.GameplayStartVideoMs - minStartMs) / 1000.0) * fps)))
+            .ToArray();
+        double[] trimSecs = trimFrames.Select(f => f / (double)fps).ToArray();
         double maxDurationSec = results
             .Select((r, i) => Math.Max(0.5, r.DurationSeconds - trimSecs[i]))
             .Max();
@@ -497,9 +501,8 @@ public static class CompareRenderOrchestrator
 
         for (int i = 0; i < n; i++)
         {
-            string t = trimSecs[i].ToString("F4", CultureInfo.InvariantCulture);
             var r = rects[i];
-            fc.Append($"[{i}:v]trim=start={t},setpts=PTS-STARTPTS,scale={r.RenderW}:{r.RenderH}[v{i}];\n");
+            fc.Append($"[{i}:v]trim=start_frame={trimFrames[i]},setpts=PTS-STARTPTS,fps={fps},scale={r.RenderW}:{r.RenderH}[v{i}];\n");
         }
 
         string currentLabel = "base0";
@@ -581,11 +584,12 @@ public static class CompareRenderOrchestrator
 
         string extra = ext is ".mp4" or ".mov" ? "-movflags +faststart" : string.Empty;
 
+        string stabilityArgs = FfmpegPipeline.BuildVideoStabilityArgs(codec, outW, outH, fps);
         var args = new StringBuilder("-y -hide_banner -loglevel warning ");
         for (int i = 0; i < n; i++)
             args.Append($"-i \"{results[i].OutputPath}\" ");
         args.Append($"-/filter_complex \"{filterScriptPath}\" ");
-        args.Append($"-map \"[vout]\" -map \"[aout]\" -t {durStr} -r {fps} -c:v {codec} {vQuality} -pix_fmt yuv420p {aCodec} {extra} \"{cfg.OutputPath}\"");
+        args.Append($"-map \"[vout]\" -map \"[aout]\" -t {durStr} -r {fps} -c:v {codec} {vQuality} {stabilityArgs} -pix_fmt yuv420p {aCodec} {extra} \"{cfg.OutputPath}\"");
 
         var errBuf = new StringBuilder();
         var psi = new ProcessStartInfo

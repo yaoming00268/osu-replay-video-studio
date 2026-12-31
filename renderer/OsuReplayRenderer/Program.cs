@@ -403,7 +403,7 @@ public static class Program
         if (host.MeasuredGameplayFrames > 0)
         {
             IpcReporter.Status("clock",
-                $"Clock stability: maxFrameJitter={host.MaxGameplayFrameJitterMs:F3}ms across {host.MeasuredGameplayFrames} gameplay frames");
+                $"Clock stability: maxFrameJitter={host.MaxGameplayFrameJitterMs:F3}ms, jitterSpikes={host.JitterSpikeFrames} across {host.MeasuredGameplayFrames} gameplay frames");
         }
 
         if (game.FatalError != null)

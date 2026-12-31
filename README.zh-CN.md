@@ -8,13 +8,14 @@
 
 一款直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式）并将 **osu! 回放（`.osr`）渲染为高清视频** 的 Windows 桌面工具，搭配全新设计的 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-## 核心特性（v2.1.6）
+## 核心特性（v2.1.8）
 
 ### 1. 直接复用 osu!lazer 渲染核 & 双端兼容
 - **像素级一致还原**：直接调用本地 `OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard` 与 `SoloResultsScreenV2`，完整还原球皮/条皮、击打光效、背景视频/故事板与带皮肤的结算画面（Results V2）。
 - **可选 `v1` / `v2` / `v3 (lazer)` 计分规则与显示制式**：在 **快速渲染室**、**批量队列** 与 **同屏对比（每槽位独立）** 提供带外框的分段胶囊选择器，可独立切换 **计分规则（`跟随回放` / `v1` / `v2` / `v3`）** 与 **计分显示（`跟随规则` / `标准化 100万` / `经典 Classic`）**。无论原回放在哪个客户端打出，都可强制按 **ScoreV1 经典 (`v1`)**、**ScoreV2 (`v2`)** 或 **osu!lazer (`v3`)** 重算判定、断连（cb）、实判谱面精确绑定的面条（LN）合并判定（修复双重计入溢出至 `1,000,000` 问题）、`DT`/`HT`/自定义倍速 `SpeedMultiplier` 缩放判定窗口、黄彩（MAX/300 同权 100% Acc）、分数、评级与结算界面；`v1` / `v2` 模式下自动隐藏 `osu!lazer` 样式的排行榜与 HUD 组件（仅保留经典 `Legacy*` 皮肤 HUD，`v3` / `跟随回放` 保持不变）；切换客户端源或队列调度不再覆盖用户选定的计分规则。
 - **直接复用 osu!lazer 原生实时 PP 引擎（强改计分不改 PP）**：完整移植 `PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP），全 4 模式实时 PP 与判定统计与游戏内原生 HUD 严格一致。启用强改计分（`v1` / `v2` / `v3`）时，`NativeUnmodifiedPpTracker` 按原回放 Mod 与原判定窗口独立追踪 PP，锁定游戏内 HUD PP、Tosu 实时 PP 与 `SoloResultsScreenV2` 结算面板 PP 不被计分规则改动影响。
-- **确定性零抖动时钟**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），彻底消除背景视频解码或帧延迟造成的游玩画面卡顿。
+- **确定性零抖动时钟 & 高帧率稳定性加固**：锁定内部实时钟至逐帧 `ManualClock`（`0.000 ms` 帧抖动），内置时钟字段部分绑定告警与 `jitterSpikes` 诊断统计；强制恒定帧率（`-fps_mode cfr`）、`BT.709` 色彩标记、按分辨率与帧率自适应码率尖峰封顶（`-maxrate`/`-bufsize`），并在 `>= 90fps`（如 `1080p120`）下自动禁用 B 帧重排（`-bf 0`）保证严格单调解码顺序（`PTS == DTS`）。背景视频同步等待提升至 `500ms`（缓冲中 `1500ms`）并支持亚帧容差；全速度档位改为异步保存实时预览图；急速模式帧管道队列扩容至 `16` 帧平滑 120fps 读写突发。
+- **显式 GPU / CPU 编码后端切换**：在 **快速渲染室** 与 **外观与设置** 中可直接切换 **CPU 多核编码（`libx264`/`libx265`，新版默认）** 与 **GPU 硬件编码（`NVENC`/`QSV`/`AMF`）**，硬件不可用时自动回退并给出明确提示。
 - **后台静默渲染**：全程无弹窗、不抢焦点、扬声器静音输出。
 - **24-bit 无损音频与 Key 音混音**：基于 `ManagedBass` + `BassFx` 的离线确定性混音，支持 DT/HT/NC 变速、总音量/音乐/打击音独立调节与偏移校准，提供 **原音频无损直出 / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM 自动适配 Opus 256k）。
 
@@ -35,7 +36,7 @@
 ### 4. 最高 8 路同屏对比（每路参数完全独立）
 - **2–8 槽位完全独立配置**：每个槽位都可单独设置回放、客户端源、皮肤（`.osk`/目录/已安装）、角标标题、Classic 计分、背景暗度/模糊、故事板/视频、Mania 下落速度与方向、HUD/结算开关、独立音量/偏移及独立 Tosu 主题/开关。
 - **10 种排版布局**：智能自适应网格、`1×N` 横向一字排开、`N×1` 纵向叠放、`2×2` / `3×2` / `4×2` / `2×4` 网格、左侧主画面、顶部主画面与右下角画中画。
-- **帧级起跳同步 & 自适应并发**：通过 FFmpeg `-/filter_complex` 滤镜脚本实现帧级同步合成，按本机 CPU/内存自适应并发渲染，支持单路音频、全部混合或奇偶双声道分离。
+- **帧级起跳同步 & 自适应并发**：通过 FFmpeg `-/filter_complex` 滤镜脚本将每槽位裁切起点精确对齐到整数帧边界（`trim=start_frame=...` + 统一 `fps`）并应用高帧率稳定性参数，按本机 CPU/内存自适应并发渲染，支持单路音频、全部混合或奇偶双声道分离。
 
 ### 5. 社区审美类 Tosu 插件（自由拖拽 + 比例自适应 + 透明度精调）
 - **7 套社区风格主题**：`Argon Lazer`（默认竞技风）、`Acrylic Pill`（圆润毛玻璃）、`Tosu Minimal`（透明悬浮极简）、`Stream Dock`（主播信息条）、`Sakura Glass`（樱雾柔粉）、`Neon Cyber`（赛博霓虹）、`Clean Light`（晴空浅色）。
@@ -64,7 +65,7 @@
 
 ## 快速使用（便携分发包）
 
-1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.2-win-x64.zip`。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.8-win-x64.zip`。
 2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
 4. 可直接在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可以直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。

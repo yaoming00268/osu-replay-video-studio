@@ -598,7 +598,7 @@ mod tests {
         let partial = PersistedSettings::load_from(&tmp_path).expect("load partial");
         assert_eq!(partial.config.width, 1280);
         assert_eq!(partial.config.render_speed_mode, "balanced");
-        assert_eq!(partial.config.turbo_backend, "gpu");
+        assert_eq!(partial.config.turbo_backend, "cpu_multi");
         let _ = std::fs::remove_file(&tmp_path);
 
         // Unique queue output filename disambiguation

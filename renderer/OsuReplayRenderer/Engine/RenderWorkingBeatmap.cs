@@ -108,10 +108,10 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
     protected override IResourceStore<byte[]> CreateResourceLookupStore() => beatmapStore;
 
     /// <summary>
-    /// Waits briefly for any active background VideoDecoder to catch up to the current playback time
-    /// so offline frame capture stays synchronized with background videos (.mp4/.avi/.flv).
+    /// Waits for any active background VideoDecoder to catch up to the current playback time
+    /// so offline frame capture stays synchronized with background videos (.mp4/.avi/.flv) without frame-freezes.
     /// </summary>
-    public void SyncActiveVideos(int maxWaitMs = 120)
+    public void SyncActiveVideos(int maxWaitMs = 500, double frameDurationMs = 16.6667)
     {
         if (VideoDecoderField == null || DecoderLastFrameTimeProp == null)
             return;
@@ -120,6 +120,8 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
         CollectVideos(this, videos);
         if (videos.Count == 0)
             return;
+
+        double toleranceMs = Math.Clamp(frameDurationMs * 0.75, 4.0, 16.0);
 
         foreach (var video in videos)
         {
@@ -134,8 +136,9 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
             if (targetMs < 0)
                 continue;
 
+            int effectiveWaitMs = video.Buffering ? Math.Max(maxWaitMs, 1500) : maxWaitMs;
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < maxWaitMs)
+            while (sw.ElapsedMilliseconds < effectiveWaitMs)
             {
                 string? stateName = DecoderStateProp?.GetValue(decoder)?.ToString();
                 if (stateName is "EndOfStream" or "Faulted" or "Stopped")
@@ -143,10 +146,10 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
 
                 float lastDecodedMs = Convert.ToSingle(DecoderLastFrameTimeProp.GetValue(decoder) ?? 0f);
                 int availFrames = Convert.ToInt32(VideoAvailableFramesProp?.GetValue(video) ?? 0);
-                // Once decoder has buffered past (or near) our current playback position, stop waiting immediately.
-                if (availFrames > 0 && lastDecodedMs >= targetMs - 16.0)
+                // Once decoder has buffered past (or within one sub-frame of) our current playback position, stop waiting.
+                if (availFrames > 0 && lastDecodedMs >= targetMs - toleranceMs)
                     break;
-                if (!video.Buffering && video.FramesProcessed > 0 && lastDecodedMs >= targetMs - 16.0)
+                if (!video.Buffering && video.FramesProcessed > 0 && lastDecodedMs >= targetMs - toleranceMs)
                     break;
 
                 Thread.Sleep(2);
@@ -399,9 +402,9 @@ public sealed class RenderWorkingBeatmap : WorkingBeatmap
         }
     }
 
-    public void SyncBackgroundVideos(int maxWaitMs = 120)
+    public void SyncBackgroundVideos(int maxWaitMs = 500, double frameDurationMs = 16.6667)
     {
-        ActiveStoryboard?.SyncActiveVideos(maxWaitMs);
+        ActiveStoryboard?.SyncActiveVideos(maxWaitMs, frameDurationMs);
     }
 
     protected override ISkin GetSkin()

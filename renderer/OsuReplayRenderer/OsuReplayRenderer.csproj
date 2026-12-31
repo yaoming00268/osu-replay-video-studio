@@ -5,6 +5,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Restrict Microsoft.Build.Tasks.Git to repo-local .git/config so it never reads %USERPROFILE%\.gitconfig -->
+    <GitRepositoryConfigurationScope Condition="'$(GitRepositoryConfigurationScope)' == ''">local</GitRepositoryConfigurationScope>
+    <OsuLazerDir Condition="'$(OsuLazerDir)' == '' and Exists('$(LOCALAPPDATA)\osulazer\current\osu.Game.dll')">$(LOCALAPPDATA)\osulazer\current</OsuLazerDir>
+    <OsuLazerDir Condition="'$(OsuLazerDir)' == '' and Exists('$(MSBuildProjectDirectory)\..\..\.lazer-refs\osu.Game.dll')">$(MSBuildProjectDirectory)\..\..\.lazer-refs</OsuLazerDir>
     <OsuLazerDir Condition="'$(OsuLazerDir)' == ''">$(LOCALAPPDATA)\osulazer\current</OsuLazerDir>
   </PropertyGroup>
 

@@ -8,13 +8,14 @@
 
 A Windows desktop application that renders **osu! replays (`.osr`) directly into crisp, high-bitrate videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector-drawn GUI (`eframe`/`egui`)**.
 
-## Key Features (v2.1.6)
+## Key Features (v2.1.8)
 
 ### 1. Direct osu!lazer Engine & Dual Client Support
 - **Pixel-Accurate Gameplay Parity**: Embeds local `OsuGameBase`, `ReplayPlayer`, `SkinManager`, `BackgroundScreenBeatmap`, `Storyboard`, and `SoloResultsScreenV2` — preserving legacy orb/bar skins, hit lighting, storyboard/video backgrounds, and skinned Results V2.
 - **Selectable Scoring Ruleset (`v1` / `v2` / `v3 Lazer`) & Display Mode**: Prominent framed segmented pills for both **Scoring Ruleset (`Auto` / `v1` / `v2` / `v3`)** and **Score Display Mode (`Auto` / `Standardised 1M` / `Classic`)** across **Studio**, **Queue**, and **Compare** (per-slot) force any replay (regardless of which client it was set on) to re-judge and render under **ScoreV1 Classic (`v1`)**, **ScoreV2 (`v2`)**, or **osu!lazer (`v3`)** — including exact live-beatmap osu!mania v1 combined LN (long note) judgements (no double-counting overflow to `1,000,000`), `DT`/`HT`/custom-rate `SpeedMultiplier`-scaled hit windows, no combo break on early LN release when head was hit, MAX/yellow-300 both counting 100% accuracy, 1M Bonus ScoreV1, rank, and matching results screen. Under `v1` / `v2` scoring, osu!lazer-style gameplay leaderboard and HUD components are automatically suppressed (keeping authentic `Legacy*` skin HUD components and leaving `v3` / `Auto` unchanged). Switching beatmap/client source never overrides your chosen scoring version.
 - **Native osu!lazer Live PP Engine (Unmodified During Forced Scoring)**: Ports `PerformancePointsCounter` (`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP) for exact real-time PP, accuracy, and judgement tracking across all 4 modes. When forced scoring (`v1` / `v2` / `v3`) is enabled, `NativeUnmodifiedPpTracker` tracks the replay's original mods and original hit windows independently so gameplay HUD PP, Tosu Live PP, and `SoloResultsScreenV2` PP breakdown remain completely unchanged.
-- **Deterministic Zero-Jitter Clock**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter), eliminating stuttering regardless of video decoding or encoding speed.
+- **Deterministic Zero-Jitter Clock & High-FPS Video Stability**: Replaces internal wall-clock references with a lockstep frame clock (`0.000 ms` frame jitter) with partial-bind warnings and `jitterSpikes` telemetry; enforces CFR (`-fps_mode cfr`), BT.709 color tags, capped VBR/CRF bitrate spikes (`-maxrate`/`-bufsize`), and zero B-frame reordering (`-bf 0`) at `>= 90fps` (e.g. `1080p120`) for strictly monotonic playback (`PTS == DTS`). Background video sync waits up to `500ms` (`1500ms` when buffering) with sub-frame tolerance, preview thumbnails save asynchronously across all speed modes, and Turbo mode uses a 16-frame encoder pipe buffer.
+- **Explicit GPU / CPU Encoding Backend Control**: Choose **CPU Multi-Core (`libx264`/`libx265`, new default)** or **GPU Hardware (`NVENC`/`QSV`/`AMF`)** directly from both **Studio** and **Settings**, with automatic fallback notices when a hardware encoder is unavailable.
 - **Silent Off-Screen Rendering**: Renders completely in the background with zero popup windows and muted live speakers.
 - **24-bit Lossless Audio & Keysound Mixing**: Offline deterministic `ManagedBass` + `BassFx` mixdown supporting DT/HT/NC speed mods, independent master/music/keysound volumes, audio offset, and **Original Stream Copy / 24-bit FLAC / PCM / ALAC / AAC 320k–192k** (auto-clamped to Opus 256k for WebM).
 
@@ -34,7 +35,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 ### 4. Up to 8-Slot Multi-Screen Comparison
 - **2–8 Completely Independent Slots**: Every slot has its own replay, client source, skin (`.osk` / folder / installed), corner label, Classic scoring toggle, background dim/blur, storyboard/video toggle, mania scroll speed & direction, HUD/results settings, audio volumes/offset, and independent Tosu overlay toggle/theme override.
 - **10 Flexible Layouts**: `auto_grid`, `horizontal_strip` (`1×N`), `vertical_strip` (`N×1`), `grid_2x2`, `grid_3x2`, `grid_4x2`, `grid_2x4`, `featured_left`, `featured_top`, and `pip_bottom_right`.
-- **Frame-Accurate Sync & Adaptive Parallelism**: Aligns all slots to gameplay start via FFmpeg `-/filter_complex` scripts, scales concurrency automatically to available RAM/CPU, and offers per-slot, mixed, or stereo-split audio routing.
+- **Frame-Accurate Sync & Adaptive Parallelism**: Snaps per-slot trim offsets to exact integer frame boundaries (`trim=start_frame=...`, unified `fps`) via FFmpeg `-/filter_complex` scripts with high-FPS stability flags, scales concurrency automatically to available RAM/CPU, and offers per-slot, mixed, or stereo-split audio routing.
 
 ### 5. Draggable, Aspect-Adaptive, Community-Grade Tosu Overlays
 - **7 Community-Inspired Themes**: `Argon Lazer` (default), `Acrylic Pill`, `Tosu Minimal`, `Stream Dock`, `Sakura Glass`, `Neon Cyber`, and `Clean Light`.
@@ -63,7 +64,7 @@ A Windows desktop application that renders **osu! replays (`.osr`) directly into
 
 ## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v2.1.2-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
+1. Download `OsuReplayStudio-v2.1.8-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
 4. **Browse & Export**: Pick scores directly from the 3-level **Library** (`osu!lazer` / `osu!stable`), send scores to the **Queue** or **Compare** slots (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files straight onto the window.

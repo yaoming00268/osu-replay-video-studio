@@ -55,7 +55,7 @@ public sealed class RenderConfig
     public string RenderSpeedMode { get; set; } = "balanced";
 
     [JsonPropertyName("turbo_backend")]
-    public string TurboBackend { get; set; } = "gpu"; // "gpu", "cpu_multi"
+    public string TurboBackend { get; set; } = "cpu_multi"; // "cpu_multi", "gpu"
 
     [JsonPropertyName("low_mode_frame_delay_ms")]
     public int LowModeFrameDelayMs { get; set; } = 12;

@@ -284,6 +284,16 @@ fn render_video_codec_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: &Glas
         });
 
         ui.horizontal_wrapped(|ui| {
+            ui.label("编码后端:");
+            widgets::segmented_pill_group(
+                ui,
+                pal,
+                &mut app.config.turbo_backend,
+                &[("gpu", "GPU 硬件编码"), ("cpu_multi", "CPU 多核编码")],
+            );
+        });
+
+        ui.horizontal_wrapped(|ui| {
             ui.label("编码器:");
             egui::ComboBox::from_id_salt("settings_codec")
                 .selected_text(&app.config.video_codec)

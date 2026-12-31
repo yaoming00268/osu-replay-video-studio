@@ -32,9 +32,9 @@ public sealed class FfmpegPipeline : IDisposable
         speedMode = (config.RenderSpeedMode ?? "balanced").Trim().ToLowerInvariant();
         if (speedMode is not ("turbo" or "balanced" or "low"))
             speedMode = "balanced";
-        turboBackend = (config.TurboBackend ?? "gpu").Trim().ToLowerInvariant();
+        turboBackend = (config.TurboBackend ?? "cpu_multi").Trim().ToLowerInvariant();
         if (turboBackend is not ("gpu" or "cpu_multi"))
-            turboBackend = "gpu";
+            turboBackend = "cpu_multi";
 
         string? outDir = Path.GetDirectoryName(config.OutputPath);
         if (!string.IsNullOrEmpty(outDir))
@@ -102,14 +102,26 @@ public sealed class FfmpegPipeline : IDisposable
             return "libvpx-vp9";
         }
 
-        if (speedMode == "turbo" && turboBackend == "gpu" && ext != ".webm")
+        if (ext != ".webm" && turboBackend == "cpu_multi")
+        {
+            if (IsHardwareEncoder(codec))
+            {
+                string cpuCodec = codec.StartsWith("hevc_", StringComparison.OrdinalIgnoreCase) ? "libx265" : "libx264";
+                note = $"已选择 CPU 编码后端，自动切换 {codec} -> {cpuCodec}";
+                return cpuCodec;
+            }
+            return codec;
+        }
+
+        if (ext != ".webm" && turboBackend == "gpu")
         {
             if (IsHardwareEncoder(codec))
             {
                 if (ProbeEncoderAvailable(config.FfmpegPath, codec))
                     return codec;
-                note = $"硬件编码器 {codec} 不可用，已自动回退到 CPU 多核 libx264";
-                return "libx264";
+                string fallbackCpu = codec.StartsWith("hevc_", StringComparison.OrdinalIgnoreCase) ? "libx265" : "libx264";
+                note = $"硬件编码器 {codec} 不可用，已自动回退到 CPU 多核 {fallbackCpu}";
+                return fallbackCpu;
             }
 
             string[] candidates = codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)
@@ -121,13 +133,14 @@ public sealed class FfmpegPipeline : IDisposable
                 if (ProbeEncoderAvailable(config.FfmpegPath, cand))
                 {
                     if (!cand.Equals(codec, StringComparison.OrdinalIgnoreCase))
-                        note = $"急速 GPU 模式自动启用 {cand}";
+                        note = $"GPU 编码后端自动启用 {cand}";
                     return cand;
                 }
             }
 
-            note = "未检测到可用 GPU 编码器，已自动回退到 CPU 多核 libx264";
-            return codec.Equals("libx265", StringComparison.OrdinalIgnoreCase) ? "libx265" : "libx264";
+            string cpuFallback = codec.Equals("libx265", StringComparison.OrdinalIgnoreCase) ? "libx265" : "libx264";
+            note = $"未检测到可用 GPU 编码器，已自动回退到 CPU 多核 {cpuFallback}";
+            return cpuFallback;
         }
 
         return codec;
@@ -174,11 +187,13 @@ public sealed class FfmpegPipeline : IDisposable
             _ => $"-preset {preset} -crf {crf}"
         };
 
+        string stabilityArgs = BuildVideoStabilityArgs(codec, config.Width, config.Height, config.Fps);
+
         string args =
             $"-y -hide_banner -loglevel warning " +
             $"{threadArgs} " +
             $"-f rawvideo -pix_fmt rgba -s {config.Width}x{config.Height} -r {config.Fps} -i pipe:0 " +
-            $"-an -c:v {codec} {qualityArgs} -pix_fmt yuv420p \"{tempVideoPath}\"";
+            $"-an -c:v {codec} {qualityArgs} {stabilityArgs} -pix_fmt yuv420p \"{tempVideoPath}\"";
 
         var psi = new ProcessStartInfo
         {
@@ -209,7 +224,8 @@ public sealed class FfmpegPipeline : IDisposable
 
         if (speedMode == "turbo")
         {
-            frameQueue = new BlockingCollection<(byte[] Buffer, int Count)>(boundedCapacity: 4);
+            // 16-frame queue smooths out OpenGL readback <-> NVENC/x264 pipe bursts at 120fps.
+            frameQueue = new BlockingCollection<(byte[] Buffer, int Count)>(boundedCapacity: 16);
             bufferPool = new ConcurrentBag<byte[]>();
             var stdinRef = videoStdin;
             var queueRef = frameQueue;
@@ -288,6 +304,32 @@ public sealed class FfmpegPipeline : IDisposable
         if (!string.IsNullOrEmpty(errDetails))
             throw new InvalidOperationException($"FFmpeg video encoder terminated unexpectedly:\n{errDetails}", ex);
         throw new InvalidOperationException($"FFmpeg video encoder write failed: {ex.Message}", ex);
+    }
+
+    internal static string BuildVideoStabilityArgs(string codec, int width, int height, int fps)
+    {
+        int safeFps = Math.Clamp(fps, 1, 240);
+        int gop = Math.Clamp(safeFps * 2, 60, 240);
+        string colorArgs = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv";
+        string cfrArgs = $"-fps_mode cfr -g {gop} {colorArgs}";
+
+        // Cap extreme VBR/CRF bitrate spikes that can choke hardware decoders (especially at 1080p120 / 4K60)
+        // while keeping a generous ceiling so visual quality is unaffected on normal scenes.
+        double pixelRateScale = (Math.Max(360, width) * (double)Math.Max(360, height) * safeFps) / (1920.0 * 1080.0 * 60.0);
+        int maxRateMbps = Math.Clamp((int)Math.Ceiling(20.0 + pixelRateScale * 18.0), 25, 120);
+        int bufSizeMbps = maxRateMbps * 2;
+
+        // At high frame rates (>= 90fps, e.g. 120fps), disable B-frame reordering (-bf 0) so every frame
+        // decodes strictly in monotonic display order (PTS == DTS), preventing hardware DPB micro-stutter.
+        string bFrameArgs = safeFps >= 90 ? " -bf 0" : string.Empty;
+
+        string lower = codec.ToLowerInvariant();
+        if (lower is "h264_nvenc" or "hevc_nvenc" or "libx264" or "libx265" or "h264_qsv" or "hevc_qsv" or "h264_amf" or "hevc_amf")
+        {
+            return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M";
+        }
+
+        return cfrArgs;
     }
 
     private static bool IsWebmCompatibleCodec(string codec) =>

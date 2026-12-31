@@ -8,13 +8,14 @@
 
 ローカルにインストールされた **osu!lazer エンジン**（`osu.Framework` + `osu.Game` + 全 4 モード）を直接組み込み、**osu! リプレイ（`.osr`）を高画質動画へレンダリング**する Windows デスクトップツールです。モダンな **グラスモーフィズム Rust ベクター GUI（`eframe`/`egui`）** を備えています。
 
-## 主な機能（v2.1.6）
+## 主な機能（v2.1.8）
 
 ### 1. osu!lazer エンジン直結 & デュアルクライアント対応
 - **ゲーム内とピクセル単位で一致**：`OsuGameBase`、`ReplayPlayer`、`SkinManager`、`BackgroundScreenBeatmap`、`Storyboard`、`SoloResultsScreenV2` を再利用し、球体/バー系スキン・ヒットライティング・動画/ストーリーボード背景・スキン対応リザルト画面 V2 を忠実に再現。
 - **3 種のスコア計算方式（`v1` / `v2` / `v3 lazer`）と表示形式**：**スタジオ**・**キュー**・**同時比較（スロット別）** に枠付きセグメントピルを配置し、**スコア規則（`Auto` / `v1` / `v2` / `v3`）** と **スコア表示形式（`規則追従` / `標準化 100万` / `Classic`）** を独立して切替可能。元リプレイのクライアントに関わらず、**ScoreV1 Classic（`v1`）** / **ScoreV2（`v2`）** / **osu!lazer（`v3`）** でコンボ切れ（cb）・実判定譜面に厳密バインドされた LN 統合判定（二重カウントによる `1,000,000` オーバーフローを修正）・`DT`/`HT`/カスタム速度 `SpeedMultiplier` に連動した判定幅・黄彩/MAX の 100% 精度・スコア・ランク・リザルト画面を再計算します。`v1` / `v2` 時は `osu!lazer` 風リーダーボードと HUD コンポーネントを自動で非表示化し（クラシック `Legacy*` スキン HUD は維持、`v3` / `Auto` は変更なし）、ソース切替による上書きも防止します。
 - **osu!lazer ネイティブリアルタイム PP エンジン（強制スコア変更時も PP 不変）**：`PerformancePointsCounter`（`TimedDifficultyAttributes` + `ScoreProcessor.PopulateScore` + `PerformanceCalculator.Calculate` + `SimulateAutoplay` SS PP）を直接統合し、全 4 モードでゲーム内 HUD と一致する高精度な PP・精度表示を実現。強制スコア変更（`v1` / `v2` / `v3`）時も `NativeUnmodifiedPpTracker` が元リプレイの Mod・判定幅で独立追跡し、HUD PP・Tosu ライブ PP・`SoloResultsScreenV2` リザルト PP を改変せず維持します。
-- **決定論的ゼロジッタークロック**：内部クロックをフレーム同期 `ManualClock` に固定（`0.000 ms` ジッター）し、動画背景デコード等によるカクつきを解消。
+- **決定論的ゼロジッタークロック & 高フレームレート安定化**：内部クロックをフレーム同期 `ManualClock` に固定（`0.000 ms` ジッター）し、部分バインド警告と `jitterSpikes` 計測を追加。固定フレームレート（`-fps_mode cfr`）・`BT.709` 色情報・解像度/FPS 連動のビットレート上限（`-maxrate`/`-bufsize`）・`>= 90fps` 時の B フレーム無効化（`-bf 0`、`PTS == DTS`）を適用します。背景動画同期の待機上限を `500ms`（バッファリング時 `1500ms`）へ拡張し、プレビュー保存を全速度モードで非同期化、Turbo パイプキューも `16` フレームに拡大しました。
+- **GPU / CPU エンコードバックエンド切替**：**スタジオ** と **設定** から **CPU マルチコア（`libx264`/`libx265`・既定）** と **GPU ハードウェア（`NVENC`/`QSV`/`AMF`）** を明示的に切替可能（利用不可時は自動で CPU へフォールバック通知）。
 - **サイレント・バックグラウンド出力**：ポップアップなし・スピーカー無音でレンダリング。
 - **24-bit ロスレス音声 & キー音ミックス**：`ManagedBass` + `BassFx` によるオフライン決定論ミックス（DT/HT/NC 対応）。**元音声ストリームコピー / 24-bit FLAC / PCM / ALAC / AAC 320k–192k**（WebM は Opus 256k に自動調整）。
 
@@ -35,7 +36,7 @@
 ### 4. 最大 8 画面同時比較（スロットごとの完全個別設定）
 - **2～8 スロットの独立設定**：各スロットごとにリプレイ、クライアント種別、スキン（`.osk`/フォルダ/登録済）、ラベル、Classic スコア、背景ディム/ブラー、ストーリーボード/動画、Mania スクロール速度・方向、HUD/リザルト、音量/オフセット、Tosu テーマ/ON-OFF を独立して指定可能。
 - **10 種類のレイアウト**：自動グリッド、`1×N` 横並び、`N×1` 縦並び、`2×2` / `3×2` / `4×2` / `2×4`、左メイン、上メイン、右下 PiP。
-- **フレーム精度同期 & 適応型並列実行**：FFmpeg `-/filter_complex` スクリプトで開始フレームを精密同期し、CPU/RAM に応じた並列数で高速合成（単一/ミックス/ステレオ分離音声対応）。
+- **フレーム精度同期 & 適応型並列実行**：FFmpeg `-/filter_complex` スクリプトで各スロットの開始位置を整数フレーム境界（`trim=start_frame=...` + 統一 `fps`）に揃え、高フレームレート安定化オプションを適用して高速合成（単一/ミックス/ステレオ分離音声対応）。
 
 ### 5. ドラッグ対応・アスペクト比適応 Tosu 風オーバーレイ
 - **7 種類のコミュニティスタイル**：`Argon Lazer`（デフォルト）、`Acrylic Pill`、`Tosu Minimal`、`Stream Dock`、`Sakura Glass`、`Neon Cyber`、`Clean Light`。
@@ -64,7 +65,7 @@
 
 ## クイックスタート（配布版）
 
-1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.1.2-win-x64.zip` をダウンロードして解凍します。
+1. [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) から `OsuReplayStudio-v2.1.8-win-x64.zip` をダウンロードして解凍します。
 2. `osu_replay_studio.exe` を起動します。
 3. 3 階層ライブラリから直接出力・キュー追加・比較スロット（`#1–#8`）登録するか、`.osr` / `.osk` / `.osu` / `.osz` ファイルをウィンドウへドラッグ＆ドロップしてください。
 

@@ -610,6 +610,16 @@ fn render_output_and_speed_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: 
                 &[("turbo", "急速 Turbo"), ("balanced", "均衡"), ("low", "低占用")],
             );
         });
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("编码后端:");
+            widgets::segmented_pill_group(
+                ui,
+                pal,
+                &mut app.config.turbo_backend,
+                &[("gpu", "GPU 硬件编码"), ("cpu_multi", "CPU 多核编码")],
+            );
+        });
         ui.add_space(4.0);
         widgets::render_aspect_ratio_resolution_controls(
             ui,
@@ -623,10 +633,15 @@ fn render_output_and_speed_card(app: &mut OsuReplayStudioApp, ui: &mut Ui, pal: 
             &mut app.custom_ratio_h,
         );
         ui.horizontal_wrapped(|ui| {
+            let backend_lbl = if app.config.turbo_backend == "cpu_multi" {
+                "CPU 多核"
+            } else {
+                "GPU 硬件"
+            };
             ui.label(
                 RichText::new(format!(
-                    "帧率 {}fps · 编码 {} (CRF {})",
-                    app.config.fps, app.config.video_codec, app.config.crf
+                    "帧率 {}fps · {} · 编码 {} (CRF {})",
+                    app.config.fps, backend_lbl, app.config.video_codec, app.config.crf
                 ))
                 .size(11.5)
                 .color(pal.text_muted),

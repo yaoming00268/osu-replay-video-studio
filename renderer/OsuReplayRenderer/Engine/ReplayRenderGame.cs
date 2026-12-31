@@ -148,23 +148,37 @@ public sealed partial class RenderReplayPlayer : ReplayPlayer
 
             // Replace BOTH internal wall-clock StopwatchClocks inside FramedBeatmapClock so that
             // any SyncActiveVideos() sleep, CPU/GPU jitter, or low-mode delay causes 0.00ms gameplay stutter!
-            if (DecoupledTrackField?.GetValue(gameplayClock) is DecouplingFramedClock decoupled)
+            bool decoupledBound = false;
+            if (DecoupledTrackField?.GetValue(gameplayClock) is DecouplingFramedClock decoupled &&
+                DecouplingRealtimeRefField != null)
             {
-                DecouplingRealtimeRefField?.SetValue(decoupled, clock);
+                DecouplingRealtimeRefField.SetValue(decoupled, clock);
                 DecouplingLastRefTimeField?.SetValue(decoupled, (double?)clock.CurrentTime);
+                decoupledBound = true;
             }
 
-            if (InterpolatedTrackField?.GetValue(gameplayClock) is InterpolatingFramedClock interpolated)
+            bool interpolatedBound = false;
+            if (InterpolatedTrackField?.GetValue(gameplayClock) is InterpolatingFramedClock interpolated &&
+                InterpolatingRealtimeClockField != null)
             {
                 var detFramed = new FramedClock(clock);
                 detFramed.ProcessFrame();
-                InterpolatingRealtimeClockField?.SetValue(interpolated, detFramed);
+                InterpolatingRealtimeClockField.SetValue(interpolated, detFramed);
                 if (AllowableErrorProp?.CanWrite == true)
                     AllowableErrorProp.SetValue(interpolated, 0.0);
+                interpolatedBound = true;
             }
 
             DeterministicClockBound = true;
-            IpcReporter.Status("clock", "Gameplay clock locked to deterministic frame clock (0ms jitter)");
+            if (decoupledBound && interpolatedBound)
+            {
+                IpcReporter.Status("clock", "Gameplay clock locked to deterministic frame clock (0ms jitter)");
+            }
+            else
+            {
+                IpcReporter.Status("clock",
+                    $"Warning: Deterministic clock partially bound (decoupled={decoupledBound}, interpolated={interpolatedBound}); osu!lazer internal clock fields may have changed.");
+            }
         }
         catch (Exception ex)
         {
@@ -611,10 +625,10 @@ public sealed partial class ReplayRenderGame : OsuGameBase
     public double EstimatedTotalDurationMs { get; private set; } = 30_000;
     public Exception? FatalError { get; private set; }
 
-    public void SyncBackgroundVideos(int maxWaitMs = 120)
+    public void SyncBackgroundVideos(int maxWaitMs = 500, double frameDurationMs = 16.6667)
     {
         if (config.ShowStoryboardAndVideo)
-            workingBeatmap?.SyncBackgroundVideos(maxWaitMs);
+            workingBeatmap?.SyncBackgroundVideos(maxWaitMs, frameDurationMs);
     }
 
     public void EnsureDeterministicGameplayClock(ManualClock clock)

@@ -377,7 +377,7 @@ impl Default for RenderConfig {
             audio_bitrate: "320k".to_string(),
 
             render_speed_mode: "balanced".to_string(),
-            turbo_backend: "gpu".to_string(),
+            turbo_backend: "cpu_multi".to_string(),
             turbo_max_concurrent: 0,
             encoder_threads: 0,
             low_mode_frame_delay_ms: 12,
