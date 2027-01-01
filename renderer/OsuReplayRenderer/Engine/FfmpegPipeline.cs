@@ -179,12 +179,8 @@ public sealed class FfmpegPipeline : IDisposable
             _ => string.Empty
         };
 
-        if (speedMode == "turbo" &&
-            (isX264 || codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)) &&
-            preset.ToLowerInvariant() is "medium" or "slow" or "slower" or "veryslow")
-        {
-            preset = "fast";
-        }
+        // Respect the user's configured EncoderPreset in all speed modes (avoid silently downgrading
+        // medium -> fast in Turbo mode, which weakens motion estimation and 120fps rate-control stability).
 
         string qualityArgs = codec.ToLowerInvariant() switch
         {

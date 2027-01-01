@@ -21,7 +21,7 @@
 | 領域 | 改善内容 |
 | --- | --- |
 | **120fps 再生カクつきの根本修正** | `libx264` に `force-cfr=1:nal-hrd=vbr:open-gop=0` を明示設定し（H.264 VUI `fixed_frame_rate_flag=1`・`nal_hrd_parameters_present_flag=1`）、MP4 タイムベースを `fps×1000`（120fps 時 `1/120000`）、`-max_interleave_delta 0` による密な音画インターリーブへ統一。Windows/DXVA/ブラウザ再生時の VFR 誤判定によるフレーム落ちを解消。 |
-| **x264 スレッド上限 & 120fps VBV 最適化** | 自動スレッド時の `libx264` フレームスレッド数を `<= 16`（`lookahead_threads <= 4`）へ制限し、120fps 時は `rc-lookahead=60`（`0.5s`）・1.5 秒 VBV（1080p120 時 `50M/75M`）・`qcomp=0.65:ipratio=1.30:crf-max`・1 秒クローズド GOP（`-g 120`・`ref=2`・`-bf 0`）を適用して突発的なカクつきとビットレート急落を防止。 |
+| **x264 スレッド上限 & 120fps VBV 最適化** | 自動スレッド時の `libx264` フレームスレッド数を `<= 16`（`lookahead_threads <= 4`）へ制限し、Turbo 時の暗黙の `medium → fast` プリセット降格を廃止（UI 設定を厳守）。120fps 時は `rc-lookahead=60`（`0.5s`）・1.5 秒 VBV（1080p120 時 `50M/75M`）・`qcomp=0.65:ipratio=1.30:crf-max`・1 秒クローズド GOP（`-g 120`・`ref=2`・`-bf 0`）を適用。 |
 | **正確な BT.709 色空間変換** | `scale=out_color_matrix=bt709:out_range=tv` による RGB→YUV420p 変換と `colorprim/transfer/colormatrix=bt709` を併用し、実際の変換行列と SPS 色タグ（`1/1/1`）を完全一致。 |
 | **Tosu サブステップ間引き＆描画最適化** | `TosuOverlayContainer` の UI 更新を描画直前の最終サブステップのみへ間引き（未変更テキストをキャッシュし全 7 ウィジェット有効時の 120fps 書き出しを約 2.2 倍高速化）。`Balanced` モードでの 16 フレーム非同期パイプ有効化、長時間譜面のドリフト解消、動画ノードキャッシュ、同時比較出力への同期適用を実施。 |
 
