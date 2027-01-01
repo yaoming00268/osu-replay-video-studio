@@ -294,13 +294,17 @@ public sealed class RenderGameHost : DesktopGameHost
         // evaluate at high temporal resolution (>= 500Hz) regardless of output video FPS.
         int steps = renderGame.Phase == RenderLifecyclePhase.Playing ? gameplaySubSteps : 1;
         double subStepMs = frameDurationMs / steps;
+        double frameStartClockMs = manualClock.CurrentTime;
 
         for (int s = 0; s < steps; s++)
         {
             double subVideoTimeMs = videoTimeMs + s * subStepMs;
             currentAudioTimeMs = subVideoTimeMs;
 
-            manualClock.CurrentTime += subStepMs;
+            // Compute sub-step clock from frameStartClockMs to eliminate cumulative floating-point drift on long maps.
+            manualClock.CurrentTime = s == steps - 1
+                ? frameStartClockMs + frameDurationMs
+                : frameStartClockMs + (s + 1) * subStepMs;
             framedClock.ProcessFrame();
 
             renderGame.EnsureDeterministicGameplayClock(manualClock);

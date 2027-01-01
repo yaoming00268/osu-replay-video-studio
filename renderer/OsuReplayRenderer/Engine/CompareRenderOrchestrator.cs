@@ -584,12 +584,16 @@ public static class CompareRenderOrchestrator
 
         string extra = ext is ".mp4" or ".mov" ? "-movflags +faststart" : string.Empty;
 
-        string stabilityArgs = FfmpegPipeline.BuildVideoStabilityArgs(codec, outW, outH, fps);
+        string stabilityArgs = FfmpegPipeline.BuildVideoStabilityArgs(codec, outW, outH, fps, null, ext);
+        string threadArgs = codec.Equals("libx264", StringComparison.OrdinalIgnoreCase)
+            ? $"-threads {Math.Clamp(Environment.ProcessorCount, 4, 16)} -filter_threads 4 "
+            : string.Empty;
         var args = new StringBuilder("-y -hide_banner -loglevel warning ");
+        args.Append(threadArgs);
         for (int i = 0; i < n; i++)
             args.Append($"-i \"{results[i].OutputPath}\" ");
         args.Append($"-/filter_complex \"{filterScriptPath}\" ");
-        args.Append($"-map \"[vout]\" -map \"[aout]\" -t {durStr} -r {fps} -c:v {codec} {vQuality} {stabilityArgs} -pix_fmt yuv420p {aCodec} {extra} \"{cfg.OutputPath}\"");
+        args.Append($"-map \"[vout]\" -map \"[aout]\" -t {durStr} -r {fps} -c:v {codec} {vQuality} {stabilityArgs} -pix_fmt yuv420p {aCodec} -max_interleave_delta 0 {extra} \"{cfg.OutputPath}\"");
 
         var errBuf = new StringBuilder();
         var psi = new ProcessStartInfo

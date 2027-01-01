@@ -10,21 +10,20 @@
 
 直接内嵌本地 **osu!lazer 引擎**（`osu.Framework` + `osu.Game` + 全 4 模式），将 **osu! 回放（`.osr`）离线渲染为高帧率、零抖动高清视频** 的 Windows 桌面工具，搭配 **毛玻璃质感 Rust 矢量 GUI（`eframe`/`egui`）**。
 
-[v2.1.8 更新亮点](#v218-更新亮点) · [编码后端与 120fps 指南](#编码后端与-120fps-流畅渲染指南) · [核心特性](#核心特性) · [快速使用](#快速使用便携分发包) · [从源码构建](#从源码构建)
+[v2.1.9 更新亮点](#v219-更新亮点) · [编码后端与 120fps 指南](#编码后端与-120fps-流畅渲染指南) · [核心特性](#核心特性) · [快速使用](#快速使用便携分发包) · [从源码构建](#从源码构建)
 
 </div>
 
 ---
 
-## v2.1.8 更新亮点
+## v2.1.9 更新亮点
 
 | 模块 | 更新内容 |
 | --- | --- |
-| **120fps 高帧率稳定性加固** | 强制恒定帧率（`-fps_mode cfr`）、写入 `BT.709` 色彩元数据、按分辨率×帧率自适应封顶 VBV 码率尖峰（`-maxrate`/`-bufsize`），并在 `>= 90fps` 下自动禁用 B 帧重排（`-bf 0`，`PTS == DTS`），消除硬解 DPB 重排导致的偶发微卡顿。 |
-| **GUI 显式 CPU / GPU 后端切换** | 在 **快速渲染室** 与 **外观与设置** 中新增 **CPU 多核编码（`libx264`/`libx265`）** / **GPU 硬件编码（`NVENC`/`QSV`/`AMF`）** 独立切换，且默认改为 **CPU 多核编码** 以获得更稳的 120fps 观感与更小体积。 |
-| **管道与同步优化** | 急速模式异步帧队列从 `4` 帧扩容至 `16` 帧；全速度档位改为异步保存实时预览图；背景视频同步等待提升至 `500ms`（缓冲中 `1500ms`）；新增 `jitterSpikes` 与时钟字段部分绑定诊断告警。 |
-| **同屏对比帧级同步** | 多路同屏对比将各槽位裁切起点对齐至严格整数帧边界（`trim=start_frame=...` + 统一 `fps`），同步应用高帧率稳定性参数。 |
-| **C# 隔离构建修复** | 在 `OsuReplayRenderer.csproj` 中配置 `<GitRepositoryConfigurationScope>local</GitRepositoryConfigurationScope>`，避免 MSBuild 读取用户目录 `.gitconfig` 导致编译失败。 |
+| **彻底修复 120fps 播放偶发卡顿** | 为 `libx264` 显式写入 `force-cfr=1:nal-hrd=vbr:open-gop=0`（使 H.264 VUI 的 `fixed_frame_rate_flag=1`、`nal_hrd_parameters_present_flag=1`），统一 MP4 时间基为 `fps×1000`（120fps 下 `1/120000`）并启用 `-max_interleave_delta 0` 紧密音画交错，避免 Windows/DXVA/浏览器播放器误判为 VFR 导致微卡顿与掉帧。 |
+| **x264 线程上限与平滑 1 秒 VBV** | 自动模式将 `libx264` 帧线程数钳制在 `<= 16`（`lookahead_threads <= 4`），防止多核 CPU 拉起 30+ 线程破坏 VBV 码控平滑性；VBV 收紧为 1 秒窗口（1080p120 下 `44M/44M`），`>= 90fps` 采用 1 秒闭 GOP（`-g 120`、`ref=2`、`-bf 0`）。 |
+| **真 BT.709 色彩转换与标签对齐** | 视频编码链路显式启用 `scale=out_color_matrix=bt709:out_range=tv` 并同步写入 `colorprim/transfer/colormatrix=bt709`，确保实际 RGB→YUV 矩阵与 SPS 三项色彩标签全部严格一致（`1/1/1`）。 |
+| **渲染热路径与对比合成同步加固** | `均衡` 档位同步启用 16 帧异步编码管道；消除长图渲染中子步进时钟的累积浮点漂移；缓存故事板背景视频节点去除每帧全树反射；多路同屏对比导出同步接入上述全部高帧率稳定性参数。 |
 
 ---
 
@@ -36,7 +35,7 @@
 | **GPU 硬件编码** *（可选）* | `h264_nvenc` / `hevc_nvenc` / `QSV` / `AMF` | 原始编码吞吐更快，VBR 体积偏大；硬件不可用时自动回退 CPU | 与 OpenGL 离屏渲染共用同一张显卡 | 本地快速预览、或 `1440p` / `4K` 大批量压制 |
 
 > [!TIP]
-> **120fps 推荐配置**：`1920×1080` · `120 fps` · 速度档位 **急速（Turbo）** · 编码后端 **CPU 多核编码** · `libx264` · `CRF 18`。程序会自动附加 `-bf 0`、`-fps_mode cfr`、`-g 240` 与 `BT.709` 色彩标签。
+> **120fps 推荐配置**：`1920×1080` · `120 fps` · 速度档位 **急速（Turbo）** · 编码后端 **CPU 多核编码** · `libx264` · `CRF 18`。程序会自动附加 `force-cfr=1`、`nal-hrd=vbr`、`-bf 0`、1 秒闭 GOP（`-g 120`）、`threads<=16` 与完整 `BT.709` 转换。
 
 ---
 
@@ -91,7 +90,7 @@
 
 ## 快速使用（便携分发包）
 
-1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.8-win-x64.zip`。
+1. 在 [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases) 下载 `OsuReplayStudio-v2.1.9-win-x64.zip`。
 2. 解压到任意文件夹。
 3. 双击运行 `osu_replay_studio.exe`。
 4. 在 **谱面与成绩库** 按三级层级浏览曲绘与成绩，一键导出、加入 **批量队列** 或发送至 **同屏对比（1–8 号槽位）**，也可直接拖入 `.osr` / `.osk` / `.osu` / `.osz` 文件。

@@ -10,21 +10,20 @@
 
 Render **osu! replays (`.osr`) directly into crisp, zero-jitter videos** by embedding your locally installed **osu!lazer engine** (`osu.Framework` + `osu.Game` + all 4 rulesets), paired with a modern **glassmorphic Rust vector GUI (`eframe`/`egui`)**.
 
-[What's New in v2.1.8](#whats-new-in-v218) · [Encoding Guide](#encoding-backend--120fps-smoothness-guide) · [Core Features](#core-features) · [Quick Start](#quick-start-portable-release) · [Build from Source](#building-from-source)
+[What's New in v2.1.9](#whats-new-in-v219) · [Encoding Guide](#encoding-backend--120fps-smoothness-guide) · [Core Features](#core-features) · [Quick Start](#quick-start-portable-release) · [Build from Source](#building-from-source)
 
 </div>
 
 ---
 
-## What's New in v2.1.8
+## What's New in v2.1.9
 
 | Area | Improvement |
 | --- | --- |
-| **120fps High-FPS Stability** | Enforces strict CFR (`-fps_mode cfr`), `BT.709` color metadata, resolution×fps-scaled VBV bitrate caps (`-maxrate`/`-bufsize`), and automatic `-bf 0` at `>= 90fps` (`has_b_frames=0`, `PTS == DTS`) to eliminate hardware decoder DPB micro-stutter. |
-| **CPU / GPU Backend Control** | Added explicit **CPU Multi-Core (`libx264`/`libx265`)** vs **GPU Hardware (`NVENC`/`QSV`/`AMF`)** selectors in both **Studio** and **Settings**, with **CPU Multi-Core** set as the new default for smoother 120fps playback and smaller files. |
-| **Pipeline & Sync Hardening** | Expanded Turbo async pipe buffer from `4` to `16` frames, moved preview thumbnail saving off-thread across all speed modes, increased background video sync wait to `500ms` (`1500ms` while buffering), and added `jitterSpikes` telemetry. |
-| **Frame-Exact Compare Sync** | Multi-screen comparison now snaps per-slot trim offsets to exact integer frame boundaries (`trim=start_frame=...`, unified `fps`) with high-FPS stability flags. |
-| **Isolated C# Build** | Added `<GitRepositoryConfigurationScope>local</GitRepositoryConfigurationScope>` so MSBuild builds cleanly without reading user-profile `.gitconfig`. |
+| **Strict H.264 VUI CFR & HRD** | Added `force-cfr=1:nal-hrd=vbr:open-gop=0` to `libx264` (`fixed_frame_rate_flag=1`, `nal_hrd_parameters_present_flag=1`), exact `fps×1000` MP4 timescale (`1/120000` @ 120fps), and `-max_interleave_delta 0` muxing so Windows/DXVA/browser players never trigger VFR micro-stutter heuristics. |
+| **Smooth 120fps VBV & Thread Cap** | Capped automatic `libx264` frame-threads to `<= 16` (`lookahead_threads <= 4`) instead of spawning 30+ threads on high-core CPUs, tightened VBV to a smooth 1-second window (`44M/44M` @ 1080p120), and switched `>= 90fps` exports to 1-second closed GOPs (`-g 120`, `ref=2`, `-bf 0`). |
+| **True BT.709 Color Pipeline** | Added explicit `scale=out_color_matrix=bt709:out_range=tv` RGB→YUV420p conversion plus `colorprim=bt709:transfer=bt709:colormatrix=bt709` so all three VUI color tags and actual pixel math match BT.709 (`1/1/1`). |
+| **Render Loop & Pipe Hardening** | Enabled the 16-frame async FFmpeg pipe in `Balanced` mode as well as `Turbo`, eliminated cumulative sub-step floating-point clock drift on marathon maps in `RenderGameHost`, cached storyboard video nodes to remove per-frame reflection overhead, and synced all fixes into multi-screen Compare exports. |
 
 ---
 
@@ -36,7 +35,7 @@ Render **osu! replays (`.osr`) directly into crisp, zero-jitter videos** by embe
 | **GPU Hardware** *(Optional)* | `h264_nvenc` / `hevc_nvenc` / `QSV` / `AMF` | Faster raw encode throughput, larger VBR files; auto-falls back to CPU if unavailable | Shares GPU with OpenGL off-screen rendering | Quick local drafts or high-resolution (`1440p` / `4K`) batch runs |
 
 > [!TIP]
-> **Recommended 120fps Preset**: `1920×1080` · `120 fps` · Speed Mode **Turbo** · Backend **CPU Multi-Core** · `libx264` · `CRF 18`. Automatically applies `-bf 0`, `-fps_mode cfr`, `-g 240`, and `BT.709` color tags.
+> **Recommended 120fps Preset**: `1920×1080` · `120 fps` · Speed Mode **Turbo** · Backend **CPU Multi-Core** · `libx264` · `CRF 18`. Automatically applies `force-cfr=1`, `nal-hrd=vbr`, `-bf 0`, 1s closed GOP (`-g 120`), `threads<=16`, and full `BT.709` conversion.
 
 ---
 
@@ -91,7 +90,7 @@ Render **osu! replays (`.osr`) directly into crisp, zero-jitter videos** by embe
 
 ## Quick Start (Portable Release)
 
-1. Download `OsuReplayStudio-v2.1.8-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
+1. Download `OsuReplayStudio-v2.1.9-win-x64.zip` from [Releases](https://github.com/yaoming00268/osu-replay-video-studio/releases).
 2. Extract the archive to any folder.
 3. Run `osu_replay_studio.exe`.
 4. Pick scores from the 3-level **Library** (`osu!lazer` / `osu!stable`), send to **Queue** or **Compare** (`#1–#8`), customize overlays in **Plugins**, or drag & drop `.osr` / `.osk` / `.osu` / `.osz` files directly onto the window.

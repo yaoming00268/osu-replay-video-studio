@@ -158,17 +158,29 @@ public sealed class FfmpegPipeline : IDisposable
         int lowThreads = Math.Clamp(Environment.ProcessorCount / 4, 1, 2);
 
         int explicitThreads = Math.Max(0, config.EncoderThreads);
+        bool isX264 = codec.Equals("libx264", StringComparison.OrdinalIgnoreCase);
+        // Cap automatic libx264 frame-threads at 16: x264 warns >16 frame-threads degrades VBV rate-control
+        // stability and causes frame-size oscillations / micro-stutter on high-FPS (120fps) hardware decoders.
+        int autoX264Threads = Math.Clamp(Environment.ProcessorCount, 4, 16);
+        int? effectiveCodecThreads = speedMode switch
+        {
+            "low" => lowThreads,
+            _ when explicitThreads > 0 => explicitThreads,
+            _ when isX264 => autoX264Threads,
+            _ => null
+        };
+
         string threadArgs = speedMode switch
         {
-            "turbo" when explicitThreads > 0 => $"-threads {explicitThreads} -filter_threads {Math.Min(explicitThreads, 4)}",
-            "turbo" => "-threads 0 -filter_threads 0",
             "low" => $"-threads {lowThreads} -filter_threads 1",
+            _ when explicitThreads > 0 => $"-threads {explicitThreads} -filter_threads {Math.Clamp(explicitThreads, 1, 4)}",
+            _ when isX264 => $"-threads {autoX264Threads} -filter_threads 4",
+            "turbo" => "-threads 0 -filter_threads 4",
             _ => string.Empty
         };
 
         if (speedMode == "turbo" &&
-            (codec.Equals("libx264", StringComparison.OrdinalIgnoreCase) ||
-             codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)) &&
+            (isX264 || codec.Equals("libx265", StringComparison.OrdinalIgnoreCase)) &&
             preset.ToLowerInvariant() is "medium" or "slow" or "slower" or "veryslow")
         {
             preset = "fast";
@@ -176,24 +188,25 @@ public sealed class FfmpegPipeline : IDisposable
 
         string qualityArgs = codec.ToLowerInvariant() switch
         {
-            "h264_nvenc" or "hevc_nvenc" when speedMode == "turbo" => $"-preset p4 -tune hq -rc vbr -cq {crf} -b:v 0",
-            "h264_nvenc" or "hevc_nvenc" => $"-preset p5 -cq {crf} -b:v 0",
+            "h264_nvenc" or "hevc_nvenc" when speedMode == "turbo" => $"-preset p4 -tune hq -rc vbr -cq {crf} -b:v 0 -forced-idr 1",
+            "h264_nvenc" or "hevc_nvenc" => $"-preset p5 -cq {crf} -b:v 0 -forced-idr 1",
             "h264_qsv" or "hevc_qsv" => $"-preset {(speedMode == "turbo" ? "veryfast" : preset)} -global_quality {crf}",
             "h264_amf" or "hevc_amf" => $"-quality {(speedMode == "turbo" ? "speed" : "balanced")} -qp_i {crf} -qp_p {crf}",
             "libvpx-vp9" when speedMode == "turbo" => $"-crf {crf} -b:v 0 -deadline good -row-mt 1 -cpu-used 5",
             "libvpx-vp9" when speedMode == "low" => $"-crf {crf} -b:v 0 -deadline good -row-mt 0 -cpu-used 2",
             "libvpx-vp9" => $"-crf {crf} -b:v 0 -deadline good -cpu-used 4",
-            "libx264" when speedMode == "low" => $"-preset {preset} -crf {crf} -x264-params threads={lowThreads}:lookahead_threads=1",
             _ => $"-preset {preset} -crf {crf}"
         };
 
-        string stabilityArgs = BuildVideoStabilityArgs(codec, config.Width, config.Height, config.Fps);
+        string tempExt = Path.GetExtension(tempVideoPath).ToLowerInvariant();
+        string stabilityArgs = BuildVideoStabilityArgs(codec, config.Width, config.Height, config.Fps, effectiveCodecThreads, tempExt);
 
         string args =
             $"-y -hide_banner -loglevel warning " +
             $"{threadArgs} " +
             $"-f rawvideo -pix_fmt rgba -s {config.Width}x{config.Height} -r {config.Fps} -i pipe:0 " +
-            $"-an -c:v {codec} {qualityArgs} {stabilityArgs} -pix_fmt yuv420p \"{tempVideoPath}\"";
+            $"-an -vf \"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p\" " +
+            $"-c:v {codec} {qualityArgs} {stabilityArgs} -pix_fmt yuv420p \"{tempVideoPath}\"";
 
         var psi = new ProcessStartInfo
         {
@@ -222,7 +235,7 @@ public sealed class FfmpegPipeline : IDisposable
         videoProcess.BeginErrorReadLine();
         videoStdin = videoProcess.StandardInput.BaseStream;
 
-        if (speedMode == "turbo")
+        if (speedMode is "turbo" or "balanced")
         {
             // 16-frame queue smooths out OpenGL readback <-> NVENC/x264 pipe bursts at 120fps.
             frameQueue = new BlockingCollection<(byte[] Buffer, int Count)>(boundedCapacity: 16);
@@ -253,9 +266,9 @@ public sealed class FfmpegPipeline : IDisposable
                 ? "GPU硬件加速+异步管道"
                 : (explicitThreads > 0
                     ? $"CPU多线程(限{explicitThreads}线程)+异步管道"
-                    : "CPU全核多线程+异步管道"),
+                    : $"CPU多线程({(isX264 ? $"自动限{autoX264Threads}线程" : "全核")})+异步管道"),
             "low" => $"低占用(BelowNormal, 限{lowThreads}线程, 帧间隔{Math.Clamp(config.LowModeFrameDelayMs, 0, 100)}ms)",
-            _ => "均衡默认"
+            _ => isX264 ? $"均衡默认(限{effectiveCodecThreads ?? autoX264Threads}线程+异步管道)" : "均衡默认+异步管道"
         };
         IpcReporter.Status("encoder", $"Speed mode: {speedMode} | encoder={codec} | {threadInfo}");
     }
@@ -306,25 +319,61 @@ public sealed class FfmpegPipeline : IDisposable
         throw new InvalidOperationException($"FFmpeg video encoder write failed: {ex.Message}", ex);
     }
 
-    internal static string BuildVideoStabilityArgs(string codec, int width, int height, int fps)
+    internal static string BuildVideoStabilityArgs(
+        string codec,
+        int width,
+        int height,
+        int fps,
+        int? encoderThreads = null,
+        string outputExt = ".mp4")
     {
         int safeFps = Math.Clamp(fps, 1, 240);
-        int gop = Math.Clamp(safeFps * 2, 60, 240);
+        // Use a 1-second closed GOP at >= 90fps (e.g. 120 frames @ 120fps) for fast seek/recovery and
+        // lower keyframe decode bursts; keep 2-second GOP at <= 60fps.
+        int gop = safeFps >= 90 ? Math.Clamp(safeFps, 60, 120) : Math.Clamp(safeFps * 2, 60, 240);
         string colorArgs = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv";
-        string cfrArgs = $"-fps_mode cfr -g {gop} {colorArgs}";
+        string timescaleArgs = outputExt is ".mp4" or ".mov" ? $" -video_track_timescale {safeFps * 1000}" : string.Empty;
+        string cfrArgs = $"-fps_mode cfr -g {gop} {colorArgs}{timescaleArgs}";
 
-        // Cap extreme VBR/CRF bitrate spikes that can choke hardware decoders (especially at 1080p120 / 4K60)
-        // while keeping a generous ceiling so visual quality is unaffected on normal scenes.
+        // Smooth 1-second VBV ceiling (bufsize == maxrate) prevents multi-second bitrate bursts on Kiai/transitions
+        // from spiking hardware decode time inside the 8.33ms @ 120fps budget while preserving CRF quality.
         double pixelRateScale = (Math.Max(360, width) * (double)Math.Max(360, height) * safeFps) / (1920.0 * 1080.0 * 60.0);
-        int maxRateMbps = Math.Clamp((int)Math.Ceiling(20.0 + pixelRateScale * 18.0), 25, 120);
-        int bufSizeMbps = maxRateMbps * 2;
+        int maxRateMbps = Math.Clamp((int)Math.Ceiling(16.0 + pixelRateScale * 14.0), 22, 90);
+        int bufSizeMbps = maxRateMbps;
 
         // At high frame rates (>= 90fps, e.g. 120fps), disable B-frame reordering (-bf 0) so every frame
         // decodes strictly in monotonic display order (PTS == DTS), preventing hardware DPB micro-stutter.
         string bFrameArgs = safeFps >= 90 ? " -bf 0" : string.Empty;
 
         string lower = codec.ToLowerInvariant();
-        if (lower is "h264_nvenc" or "hevc_nvenc" or "libx264" or "libx265" or "h264_qsv" or "hevc_qsv" or "h264_amf" or "hevc_amf")
+        if (lower == "libx264")
+        {
+            int x264Threads = encoderThreads is > 0
+                ? encoderThreads.Value
+                : Math.Clamp(Environment.ProcessorCount, 4, 16);
+            int lookaheadThreads = Math.Clamp(x264Threads / 4, 1, 4);
+            int refFrames = safeFps >= 90 ? 2 : 3;
+            int minKeyInt = Math.Max(1, gop / 2);
+            int vbvKbps = maxRateMbps * 1000;
+            // force-cfr=1 sets VUI fixed_frame_rate_flag=1 so Windows/DXVA/browser players never engage VFR judder heuristics;
+            // nal-hrd=vbr embeds HRD CPB/DPB timing; open-gop=0 enforces clean closed GOPs; colorprim/transfer/colormatrix tag exact BT.709.
+            string x264Params =
+                $"threads={x264Threads}:lookahead_threads={lookaheadThreads}:force-cfr=1:nal-hrd=vbr:open-gop=0:" +
+                $"keyint={gop}:min-keyint={minKeyInt}:ref={refFrames}:vbv-maxrate={vbvKbps}:vbv-bufsize={vbvKbps}:" +
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709";
+            return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M -x264-params {x264Params}";
+        }
+
+        if (lower == "libx265")
+        {
+            int vbvKbps = maxRateMbps * 1000;
+            string x265Params =
+                $"open-gop=0:repeat-headers=1:keyint={gop}:min-keyint={Math.Max(1, gop / 2)}:" +
+                $"vbv-maxrate={vbvKbps}:vbv-bufsize={vbvKbps}:colorprim=bt709:transfer=bt709:colormatrix=bt709";
+            return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M -x265-params {x265Params}";
+        }
+
+        if (lower is "h264_nvenc" or "hevc_nvenc" or "h264_qsv" or "hevc_qsv" or "h264_amf" or "hevc_amf")
         {
             return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M";
         }
@@ -433,10 +482,12 @@ public sealed class FfmpegPipeline : IDisposable
 
         IpcReporter.Status("muxing", $"Muxing video and audio ({audioSummary}) into final output...");
 
+        int safeMuxFps = Math.Clamp(config.Fps, 1, 240);
+        string muxTimescale = ext is ".mp4" or ".mov" ? $"-video_track_timescale {safeMuxFps * 1000} " : string.Empty;
         string muxArgs =
             $"-y -hide_banner -loglevel warning " +
             $"-i \"{tempVideoPath}\" {audioInputArgs} " +
-            $"-map 0:v:0 -map 1:a:0 -c:v copy {audioCodecArgs} -shortest {extraArgs} \"{config.OutputPath}\"";
+            $"-map 0:v:0 -map 1:a:0 -c:v copy {muxTimescale}{audioCodecArgs} -max_interleave_delta 0 -shortest {extraArgs} \"{config.OutputPath}\"";
 
         var muxErr = new StringBuilder();
         var psi = new ProcessStartInfo

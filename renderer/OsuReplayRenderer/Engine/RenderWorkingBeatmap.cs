@@ -98,6 +98,9 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
             ?.GetProperty("State", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
     private readonly IResourceStore<byte[]> beatmapStore;
+    private readonly List<Video> cachedVideos = new();
+    private int videoScanCooldownFrames;
+    private bool hasScannedVideosOnce;
 
     public RenderDrawableStoryboard(Storyboard storyboard, IReadOnlyList<Mod>? mods, IResourceStore<byte[]> beatmapStore)
         : base(storyboard, mods)
@@ -116,14 +119,21 @@ public sealed partial class RenderDrawableStoryboard : DrawableStoryboard
         if (VideoDecoderField == null || DecoderLastFrameTimeProp == null)
             return;
 
-        var videos = new List<Video>();
-        CollectVideos(this, videos);
-        if (videos.Count == 0)
+        if (!hasScannedVideosOnce || --videoScanCooldownFrames <= 0)
+        {
+            cachedVideos.Clear();
+            CollectVideos(this, cachedVideos);
+            hasScannedVideosOnce = true;
+            // Re-scan periodically (every ~2s at 120fps) in case a delayed storyboard video spawns later.
+            videoScanCooldownFrames = cachedVideos.Count > 0 ? 120 : 240;
+        }
+
+        if (cachedVideos.Count == 0)
             return;
 
         double toleranceMs = Math.Clamp(frameDurationMs * 0.75, 4.0, 16.0);
 
-        foreach (var video in videos)
+        foreach (var video in cachedVideos)
         {
             if (!video.IsAlive || video.IsFaulted || !video.IsLoaded)
                 continue;
