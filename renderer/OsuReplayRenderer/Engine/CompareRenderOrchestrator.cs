@@ -584,7 +584,7 @@ public static class CompareRenderOrchestrator
 
         string extra = ext is ".mp4" or ".mov" ? "-movflags +faststart" : string.Empty;
 
-        string stabilityArgs = FfmpegPipeline.BuildVideoStabilityArgs(codec, outW, outH, fps, null, ext);
+        string stabilityArgs = FfmpegPipeline.BuildVideoStabilityArgs(codec, outW, outH, fps, null, ext, crf);
         string threadArgs = codec.Equals("libx264", StringComparison.OrdinalIgnoreCase)
             ? $"-threads {Math.Clamp(Environment.ProcessorCount, 4, 16)} -filter_threads 4 "
             : string.Empty;

@@ -199,7 +199,7 @@ public sealed class FfmpegPipeline : IDisposable
         };
 
         string tempExt = Path.GetExtension(tempVideoPath).ToLowerInvariant();
-        string stabilityArgs = BuildVideoStabilityArgs(codec, config.Width, config.Height, config.Fps, effectiveCodecThreads, tempExt);
+        string stabilityArgs = BuildVideoStabilityArgs(codec, config.Width, config.Height, config.Fps, effectiveCodecThreads, tempExt, crf);
 
         string args =
             $"-y -hide_banner -loglevel warning " +
@@ -325,7 +325,8 @@ public sealed class FfmpegPipeline : IDisposable
         int height,
         int fps,
         int? encoderThreads = null,
-        string outputExt = ".mp4")
+        string outputExt = ".mp4",
+        int? crf = null)
     {
         int safeFps = Math.Clamp(fps, 1, 240);
         // Use a 1-second closed GOP at >= 90fps (e.g. 120 frames @ 120fps) for fast seek/recovery and
@@ -335,11 +336,12 @@ public sealed class FfmpegPipeline : IDisposable
         string timescaleArgs = outputExt is ".mp4" or ".mov" ? $" -video_track_timescale {safeFps * 1000}" : string.Empty;
         string cfrArgs = $"-fps_mode cfr -g {gop} {colorArgs}{timescaleArgs}";
 
-        // Smooth 1-second VBV ceiling (bufsize == maxrate) prevents multi-second bitrate bursts on Kiai/transitions
-        // from spiking hardware decode time inside the 8.33ms @ 120fps budget while preserving CRF quality.
+        // 1.5-second VBV window (e.g. 50M maxrate / 75M bufsize at 1080p120): generous enough to prevent
+        // sudden VBV bitrate/quality drops on dense Kiai + Tosu bursts, yet tight enough to prevent
+        // multi-second decoder-choking spikes inside the 8.33ms @ 120fps decode budget.
         double pixelRateScale = (Math.Max(360, width) * (double)Math.Max(360, height) * safeFps) / (1920.0 * 1080.0 * 60.0);
-        int maxRateMbps = Math.Clamp((int)Math.Ceiling(16.0 + pixelRateScale * 14.0), 22, 90);
-        int bufSizeMbps = maxRateMbps;
+        int maxRateMbps = Math.Clamp((int)Math.Ceiling(18.0 + pixelRateScale * 16.0), 25, 100);
+        int bufSizeMbps = (int)Math.Ceiling(maxRateMbps * 1.5);
 
         // At high frame rates (>= 90fps, e.g. 120fps), disable B-frame reordering (-bf 0) so every frame
         // decodes strictly in monotonic display order (PTS == DTS), preventing hardware DPB micro-stutter.
@@ -354,22 +356,29 @@ public sealed class FfmpegPipeline : IDisposable
             int lookaheadThreads = Math.Clamp(x264Threads / 4, 1, 4);
             int refFrames = safeFps >= 90 ? 2 : 3;
             int minKeyInt = Math.Max(1, gop / 2);
-            int vbvKbps = maxRateMbps * 1000;
-            // force-cfr=1 sets VUI fixed_frame_rate_flag=1 so Windows/DXVA/browser players never engage VFR judder heuristics;
-            // nal-hrd=vbr embeds HRD CPB/DPB timing; open-gop=0 enforces clean closed GOPs; colorprim/transfer/colormatrix tag exact BT.709.
+            // Scale rc-lookahead with FPS (60 frames = 0.5s @ 120fps instead of default 30 = 0.25s) so VBV
+            // anticipates dense bursts early without sudden bitrate/QP cliff-drops.
+            int rcLookahead = Math.Clamp(safeFps / 2, 40, 60);
+            int vbvMaxKbps = maxRateMbps * 1000;
+            int vbvBufKbps = bufSizeMbps * 1000;
+            string crfMaxPart = crf is > 0 ? $":crf-max={Math.Min(crf.Value + 6, 30)}" : string.Empty;
+            // force-cfr=1 sets VUI fixed_frame_rate_flag=1; nal-hrd=vbr embeds HRD timing; open-gop=0 enforces closed GOPs;
+            // qcomp=0.65 & ipratio=1.30 smooth complexity transitions & reduce 1s keyframe bitrate pulses.
             string x264Params =
-                $"threads={x264Threads}:lookahead_threads={lookaheadThreads}:force-cfr=1:nal-hrd=vbr:open-gop=0:" +
-                $"keyint={gop}:min-keyint={minKeyInt}:ref={refFrames}:vbv-maxrate={vbvKbps}:vbv-bufsize={vbvKbps}:" +
+                $"threads={x264Threads}:lookahead_threads={lookaheadThreads}:rc-lookahead={rcLookahead}:" +
+                $"force-cfr=1:nal-hrd=vbr:open-gop=0:keyint={gop}:min-keyint={minKeyInt}:ref={refFrames}:" +
+                $"qcomp=0.65:ipratio=1.30:vbv-maxrate={vbvMaxKbps}:vbv-bufsize={vbvBufKbps}{crfMaxPart}:" +
                 "colorprim=bt709:transfer=bt709:colormatrix=bt709";
             return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M -x264-params {x264Params}";
         }
 
         if (lower == "libx265")
         {
-            int vbvKbps = maxRateMbps * 1000;
+            int vbvMaxKbps = maxRateMbps * 1000;
+            int vbvBufKbps = bufSizeMbps * 1000;
             string x265Params =
                 $"open-gop=0:repeat-headers=1:keyint={gop}:min-keyint={Math.Max(1, gop / 2)}:" +
-                $"vbv-maxrate={vbvKbps}:vbv-bufsize={vbvKbps}:colorprim=bt709:transfer=bt709:colormatrix=bt709";
+                $"vbv-maxrate={vbvMaxKbps}:vbv-bufsize={vbvBufKbps}:colorprim=bt709:transfer=bt709:colormatrix=bt709";
             return $"{cfrArgs}{bFrameArgs} -maxrate {maxRateMbps}M -bufsize {bufSizeMbps}M -x265-params {x265Params}";
         }
 

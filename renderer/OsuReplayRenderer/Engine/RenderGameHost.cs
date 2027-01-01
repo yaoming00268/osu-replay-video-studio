@@ -298,21 +298,24 @@ public sealed class RenderGameHost : DesktopGameHost
 
         for (int s = 0; s < steps; s++)
         {
+            bool isFinalSubStep = s == steps - 1;
             double subVideoTimeMs = videoTimeMs + s * subStepMs;
             currentAudioTimeMs = subVideoTimeMs;
 
             // Compute sub-step clock from frameStartClockMs to eliminate cumulative floating-point drift on long maps.
-            manualClock.CurrentTime = s == steps - 1
+            manualClock.CurrentTime = isFinalSubStep
                 ? frameStartClockMs + frameDurationMs
                 : frameStartClockMs + (s + 1) * subStepMs;
             framedClock.ProcessFrame();
 
             renderGame.EnsureDeterministicGameplayClock(manualClock);
             renderGame.ActiveTrack?.AdvanceVideoFrame(subVideoTimeMs / 1000.0, subStepMs);
+            // Throttle Tosu overlay visual/text updates to the final sub-step right before DrawFrame().
+            renderGame.SetTosuVisualUpdateEnabled(isFinalSubStep);
 
             // Sync asynchronous background video decoders right BEFORE Video.Update() on the final sub-step
             // so the freshly decoded video frame uploads cleanly prior to DrawFrame().
-            if (s == steps - 1 && renderGame.Phase == RenderLifecyclePhase.Playing)
+            if (isFinalSubStep && renderGame.Phase == RenderLifecyclePhase.Playing)
             {
                 renderGame.SyncBackgroundVideos(500, frameDurationMs);
             }
@@ -323,6 +326,7 @@ public sealed class RenderGameHost : DesktopGameHost
             if (renderGame.Phase == RenderLifecyclePhase.Finished || renderGame.FatalError != null)
                 break;
         }
+        renderGame.SetTosuVisualUpdateEnabled(true);
     }
 
     protected override void DrawFrame()

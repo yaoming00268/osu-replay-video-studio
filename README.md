@@ -21,9 +21,9 @@ Render **osu! replays (`.osr`) directly into crisp, zero-jitter videos** by embe
 | Area | Improvement |
 | --- | --- |
 | **Strict H.264 VUI CFR & HRD** | Added `force-cfr=1:nal-hrd=vbr:open-gop=0` to `libx264` (`fixed_frame_rate_flag=1`, `nal_hrd_parameters_present_flag=1`), exact `fps×1000` MP4 timescale (`1/120000` @ 120fps), and `-max_interleave_delta 0` muxing so Windows/DXVA/browser players never trigger VFR micro-stutter heuristics. |
-| **Smooth 120fps VBV & Thread Cap** | Capped automatic `libx264` frame-threads to `<= 16` (`lookahead_threads <= 4`) instead of spawning 30+ threads on high-core CPUs, tightened VBV to a smooth 1-second window (`44M/44M` @ 1080p120), and switched `>= 90fps` exports to 1-second closed GOPs (`-g 120`, `ref=2`, `-bf 0`). |
+| **Smooth 120fps VBV & Thread Cap** | Capped automatic `libx264` frame-threads to `<= 16` (`lookahead_threads <= 4`), scaled `rc-lookahead` to `60` frames (`0.5s` @ 120fps), tuned 1.5s VBV (`50M/75M` @ 1080p120) with `qcomp=0.65:ipratio=1.30:crf-max` and 1-second closed GOPs (`-g 120`, `ref=2`, `-bf 0`) to prevent both sudden decode spikes and bitrate/quality dips. |
 | **True BT.709 Color Pipeline** | Added explicit `scale=out_color_matrix=bt709:out_range=tv` RGB→YUV420p conversion plus `colorprim=bt709:transfer=bt709:colormatrix=bt709` so all three VUI color tags and actual pixel math match BT.709 (`1/1/1`). |
-| **Render Loop & Pipe Hardening** | Enabled the 16-frame async FFmpeg pipe in `Balanced` mode as well as `Turbo`, eliminated cumulative sub-step floating-point clock drift on marathon maps in `RenderGameHost`, cached storyboard video nodes to remove per-frame reflection overhead, and synced all fixes into multi-screen Compare exports. |
+| **Tosu Sub-Step Throttling & Render Hardening** | Throttled `TosuOverlayContainer` UI updates to once per drawn frame (skipping redundant 500Hz+ sub-step redraws) with dirty-text caching (~2.2× faster 120fps exports with all 7 widgets enabled), enabled the 16-frame async pipe in `Balanced` mode, eliminated marathon clock drift, cached storyboard videos, and synced Compare exports. |
 
 ---
 

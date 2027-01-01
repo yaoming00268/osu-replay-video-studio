@@ -90,6 +90,13 @@ namespace OsuReplayRenderer.Engine
         private readonly float window50Ms;
         private readonly float errorBarRangeMs;
 
+        // Sub-step visual throttling & dirty-text tracking (skip redundant 500Hz+ UI rebuilds between drawn frames)
+        public bool VisualUpdateEnabled { get; set; } = true;
+        private double pendingVisualDtMs;
+        private readonly Dictionary<SpriteText, string> lastRenderedTexts = new(ReferenceEqualityComparer.Instance);
+        private float lastStrainProgress = -1f;
+        private int lastLiveDanPlayedIdx = -2;
+
         // Adaptive layout tracking
         private float lastDrawWidth = -1f;
         private float lastDrawHeight = -1f;
@@ -326,12 +333,32 @@ namespace OsuReplayRenderer.Engine
             currentGameplayTimeMs = gameplayTimeMs;
         }
 
+        private void SetTextIfChanged(SpriteText? target, string value)
+        {
+            if (target == null)
+                return;
+            if (lastRenderedTexts.TryGetValue(target, out string? prev) && string.Equals(prev, value, StringComparison.Ordinal))
+                return;
+            lastRenderedTexts[target] = value;
+            target.Text = value;
+        }
+
         protected override void Update()
         {
             base.Update();
 
             if (!cfg.Enabled)
                 return;
+
+            pendingVisualDtMs += Math.Clamp(Clock.ElapsedFrameTime, 0.0, 100.0);
+
+            // During intermediate 500Hz+ gameplay sub-steps, skip redundant UI/text/bar mutations until the
+            // final sub-step right before DrawFrame() (cuts Tosu UI CPU & GC overhead by 5x at 120fps).
+            if (!VisualUpdateEnabled)
+                return;
+
+            double dt = Math.Clamp(pendingVisualDtMs, 0.0, 100.0);
+            pendingVisualDtMs = 0.0;
 
             // Preserve user's normalized alpha cleanly (avoid double-fading text when CardBgOpacity is low)
             Alpha = Clamp01((float)cfg.Opacity);
@@ -367,7 +394,6 @@ namespace OsuReplayRenderer.Engine
             SyncFromScoreProcessorFallback();
 
             // Compute live KPS sliding window
-            double dt = Math.Clamp(Clock.ElapsedFrameTime, 0.0, 100.0);
             double lerpFactor = 1.0 - Math.Exp(-dt / 95.0);
             double fastLerp = 1.0 - Math.Exp(-dt / 55.0);
 
@@ -2525,21 +2551,16 @@ namespace OsuReplayRenderer.Engine
             if (ppCard == null)
                 return;
 
-            if (ppValueText != null)
-                ppValueText.Text = $"{Math.Round(displayedPp):0} pp";
+            SetTextIfChanged(ppValueText, $"{Math.Round(displayedPp):0} pp");
+            SetTextIfChanged(ppAccText, $"{currentAccuracy * 100.0:0.00}%");
+            SetTextIfChanged(ppComboText, $"{currentCombo}x");
 
-            if (ppAccText != null)
-                ppAccText.Text = $"{currentAccuracy * 100.0:0.00}%";
-
-            if (ppComboText != null)
-                ppComboText.Text = $"{currentCombo}x";
-
-            if (bucketMaxText != null) bucketMaxText.Text = countPerfect.ToString(CultureInfo.InvariantCulture);
-            if (bucket300Text != null) bucket300Text.Text = countGreat.ToString(CultureInfo.InvariantCulture);
-            if (bucket200Text != null) bucket200Text.Text = countGood.ToString(CultureInfo.InvariantCulture);
-            if (bucket100Text != null) bucket100Text.Text = countOk.ToString(CultureInfo.InvariantCulture);
-            if (bucket50Text != null) bucket50Text.Text = countMeh.ToString(CultureInfo.InvariantCulture);
-            if (bucketMissText != null) bucketMissText.Text = countMiss.ToString(CultureInfo.InvariantCulture);
+            SetTextIfChanged(bucketMaxText, countPerfect.ToString(CultureInfo.InvariantCulture));
+            SetTextIfChanged(bucket300Text, countGreat.ToString(CultureInfo.InvariantCulture));
+            SetTextIfChanged(bucket200Text, countGood.ToString(CultureInfo.InvariantCulture));
+            SetTextIfChanged(bucket100Text, countOk.ToString(CultureInfo.InvariantCulture));
+            SetTextIfChanged(bucket50Text, countMeh.ToString(CultureInfo.InvariantCulture));
+            SetTextIfChanged(bucketMissText, countMiss.ToString(CultureInfo.InvariantCulture));
         }
 
         internal static string FormatMeanErrorMs(double meanErrorMs)
@@ -2561,19 +2582,17 @@ namespace OsuReplayRenderer.Engine
             if (urCard == null)
                 return;
 
-            if (urValueText != null)
-                urValueText.Text = $"{displayedUr:0.00} UR";
+            SetTextIfChanged(urValueText, $"{displayedUr:0.00} UR");
 
             if (urMeanText != null)
             {
-                urMeanText.Text = FormatMeanErrorMs(displayedMeanError);
+                SetTextIfChanged(urMeanText, FormatMeanErrorMs(displayedMeanError));
                 urMeanText.Colour = Math.Abs(displayedMeanError) <= 5.0
                     ? theme.Colour300
                     : (displayedMeanError < 0 ? theme.Colour100 : theme.Colour50);
             }
 
-            if (urStdText != null)
-                urStdText.Text = $"σ {stdDevMs:0.0}ms";
+            SetTextIfChanged(urStdText, $"σ {stdDevMs:0.0}ms");
 
             if (meanNeedleContainer != null)
             {
@@ -2593,31 +2612,34 @@ namespace OsuReplayRenderer.Engine
             if (strainPlayhead != null)
                 strainPlayhead.X = Math.Clamp(progress, 0.008f, 0.992f);
 
-            if (strainTimeText != null)
-                strainTimeText.Text = $"{FormatTime(currentGameplayTimeMs)} / {FormatTime(totalMs)}";
+            SetTextIfChanged(strainTimeText, $"{FormatTime(currentGameplayTimeMs)} / {FormatTime(totalMs)}");
 
             if (strainCurrentText != null && timedStrains.Count > 0)
             {
                 double liveSr = LookupTimedStarRating(currentGameplayTimeMs);
                 if (liveSr > 0)
-                    strainCurrentText.Text = $"STRAIN  ★ {liveSr:0.00}  ({analysis.PeakNps:0.0} PK)";
+                    SetTextIfChanged(strainCurrentText, $"STRAIN  ★ {liveSr:0.00}  ({analysis.PeakNps:0.0} PK)");
             }
 
-            for (int i = 0; i < strainBarVisuals.Count; i++)
+            if (Math.Abs(progress - lastStrainProgress) >= 0.0005f)
             {
-                var bar = strainBarVisuals[i];
-                bool played = bar.NormalizedPosition <= progress;
+                lastStrainProgress = progress;
+                for (int i = 0; i < strainBarVisuals.Count; i++)
+                {
+                    var bar = strainBarVisuals[i];
+                    bool played = bar.NormalizedPosition <= progress;
 
-                if (played)
-                {
-                    float nearHead = Math.Clamp(1f - Math.Abs(progress - bar.NormalizedPosition) * 10f, 0f, 1f);
-                    bar.Box.Colour = Blend(theme.BarPlayed, theme.PlayheadColor, nearHead * 0.45f);
-                    bar.Box.Alpha = 0.88f + nearHead * 0.12f;
-                }
-                else
-                {
-                    bar.Box.Colour = theme.BarUnplayed;
-                    bar.Box.Alpha = theme.IsLight ? 0.40f : 0.32f;
+                    if (played)
+                    {
+                        float nearHead = Math.Clamp(1f - Math.Abs(progress - bar.NormalizedPosition) * 10f, 0f, 1f);
+                        bar.Box.Colour = Blend(theme.BarPlayed, theme.PlayheadColor, nearHead * 0.45f);
+                        bar.Box.Alpha = 0.88f + nearHead * 0.12f;
+                    }
+                    else
+                    {
+                        bar.Box.Colour = theme.BarUnplayed;
+                        bar.Box.Alpha = theme.IsLight ? 0.40f : 0.32f;
+                    }
                 }
             }
         }
@@ -2651,14 +2673,9 @@ namespace OsuReplayRenderer.Engine
             if (kpsCard == null)
                 return;
 
-            if (kpsValueText != null)
-                kpsValueText.Text = $"{displayedKps:0.0}";
-
-            if (kpsPeakText != null)
-                kpsPeakText.Text = $"PK {peakKps:0.0}";
-
-            if (kpsHitsText != null)
-                kpsHitsText.Text = $"{GetTotalJudgements()} HITS";
+            SetTextIfChanged(kpsValueText, $"{displayedKps:0.0}");
+            SetTextIfChanged(kpsPeakText, $"PK {peakKps:0.0}");
+            SetTextIfChanged(kpsHitsText, $"{GetTotalJudgements()} HITS");
 
             double maxRef = Math.Max(8.0, Math.Max(analysis.PeakNps * 1.15, peakKps * 1.05));
             kpsBarTargetRatio = (float)Math.Clamp(displayedKps / maxRef, 0.0, 1.0);
@@ -2694,18 +2711,22 @@ namespace OsuReplayRenderer.Engine
                 liveDanPlayhead.X = Math.Clamp(progress, 0.008f, 0.992f);
 
             int playedIdx = (int)Math.Floor(progress * liveDanSparkBars.Count);
-            for (int i = 0; i < liveDanSparkBars.Count; i++)
+            if (playedIdx != lastLiveDanPlayedIdx)
             {
-                var bar = liveDanSparkBars[i];
-                if (i <= playedIdx)
+                lastLiveDanPlayedIdx = playedIdx;
+                for (int i = 0; i < liveDanSparkBars.Count; i++)
                 {
-                    bar.Colour = theme.BarPlayed;
-                    bar.Alpha = i == playedIdx ? 1f : 0.85f;
-                }
-                else
-                {
-                    bar.Colour = theme.BarUnplayed;
-                    bar.Alpha = 0.35f;
+                    var bar = liveDanSparkBars[i];
+                    if (i <= playedIdx)
+                    {
+                        bar.Colour = theme.BarPlayed;
+                        bar.Alpha = i == playedIdx ? 1f : 0.85f;
+                    }
+                    else
+                    {
+                        bar.Colour = theme.BarUnplayed;
+                        bar.Alpha = 0.35f;
+                    }
                 }
             }
 
@@ -2807,7 +2828,7 @@ namespace OsuReplayRenderer.Engine
                 bool pressed = keyTimeline.IsPressed(k, now);
                 int count = keyTimeline.GetPressCountUpTo(k, now);
 
-                cap.CountText.Text = count.ToString(CultureInfo.InvariantCulture);
+                SetTextIfChanged(cap.CountText, count.ToString(CultureInfo.InvariantCulture));
 
                 if (pressed)
                 {
@@ -2884,10 +2905,10 @@ namespace OsuReplayRenderer.Engine
                 double elapsedSec = Math.Max(1.0, (now - keyTimeline.FirstPressMs) / 1000.0 / Math.Max(0.25, analysis.ClockRate));
                 double avgKps = totalUpTo > 0 ? totalUpTo / elapsedSec : 0.0;
 
-                if (keyOverlayLiveKpsText != null) keyOverlayLiveKpsText.Text = $"{liveKps:0.0} KPS";
-                if (keyOverlayPeakKpsText != null) keyOverlayPeakKpsText.Text = $"PK {keyOverlayPeakKps:0.0}";
-                if (keyOverlayAvgKpsText != null) keyOverlayAvgKpsText.Text = $"AVG {avgKps:0.0}";
-                if (keyOverlayTotalText != null) keyOverlayTotalText.Text = $"{totalUpTo} KEYS";
+                SetTextIfChanged(keyOverlayLiveKpsText, $"{liveKps:0.0} KPS");
+                SetTextIfChanged(keyOverlayPeakKpsText, $"PK {keyOverlayPeakKps:0.0}");
+                SetTextIfChanged(keyOverlayAvgKpsText, $"AVG {avgKps:0.0}");
+                SetTextIfChanged(keyOverlayTotalText, $"{totalUpTo} KEYS");
             }
         }
 

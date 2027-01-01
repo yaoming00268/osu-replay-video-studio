@@ -636,6 +636,12 @@ public sealed partial class ReplayRenderGame : OsuGameBase
         replayPlayer?.BindDeterministicClock(clock);
     }
 
+    public void SetTosuVisualUpdateEnabled(bool enabled)
+    {
+        if (tosuOverlay != null)
+            tosuOverlay.VisualUpdateEnabled = enabled;
+    }
+
     public double? CurrentGameplayClockTimeMs => replayPlayer?.GameplayElapsedMs;
     public double GameplayStartVideoMs => gameplayStartedAtVideoMs ?? 0.0;
 

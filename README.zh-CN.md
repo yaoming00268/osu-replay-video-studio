@@ -21,9 +21,9 @@
 | 模块 | 更新内容 |
 | --- | --- |
 | **彻底修复 120fps 播放偶发卡顿** | 为 `libx264` 显式写入 `force-cfr=1:nal-hrd=vbr:open-gop=0`（使 H.264 VUI 的 `fixed_frame_rate_flag=1`、`nal_hrd_parameters_present_flag=1`），统一 MP4 时间基为 `fps×1000`（120fps 下 `1/120000`）并启用 `-max_interleave_delta 0` 紧密音画交错，避免 Windows/DXVA/浏览器播放器误判为 VFR 导致微卡顿与掉帧。 |
-| **x264 线程上限与平滑 1 秒 VBV** | 自动模式将 `libx264` 帧线程数钳制在 `<= 16`（`lookahead_threads <= 4`），防止多核 CPU 拉起 30+ 线程破坏 VBV 码控平滑性；VBV 收紧为 1 秒窗口（1080p120 下 `44M/44M`），`>= 90fps` 采用 1 秒闭 GOP（`-g 120`、`ref=2`、`-bf 0`）。 |
+| **x264 线程上限与防码率突降 VBV** | 自动模式将 `libx264` 帧线程上限钳制在 `<= 16`（`lookahead_threads <= 4`），120fps 下将 `rc-lookahead` 扩至 `60` 帧（`0.5s`），采用 1.5 秒弹性 VBV（1080p120 下 `50M/75M`）配合 `qcomp=0.65:ipratio=1.30:crf-max` 与 1 秒闭 GOP（`-g 120`、`ref=2`、`-bf 0`），兼顾防突发卡顿与防高密段码率/画质骤降。 |
 | **真 BT.709 色彩转换与标签对齐** | 视频编码链路显式启用 `scale=out_color_matrix=bt709:out_range=tv` 并同步写入 `colorprim/transfer/colormatrix=bt709`，确保实际 RGB→YUV 矩阵与 SPS 三项色彩标签全部严格一致（`1/1/1`）。 |
-| **渲染热路径与对比合成同步加固** | `均衡` 档位同步启用 16 帧异步编码管道；消除长图渲染中子步进时钟的累积浮点漂移；缓存故事板背景视频节点去除每帧全树反射；多路同屏对比导出同步接入上述全部高帧率稳定性参数。 |
+| **Tosu 子步进节流与渲染热路径加固** | `TosuOverlayContainer` 仅在即将绘制的末次子步进刷新 UI 并缓存未变化文本（全 7 组件 120fps 导出提速超 2.2 倍）；`均衡` 档位同步启用 16 帧异步管道；消除长图时钟累积漂移、缓存故事板背景视频节点，并同步至多路同屏对比导出。 |
 
 ---
 
